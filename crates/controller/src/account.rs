@@ -108,12 +108,21 @@ fn meta(account: &Account, name: &str) -> ObjectMeta {
     }
 }
 
-/// `n ×` (a quantity + headroom for the RuntimeClass pod overhead, which counts against the quota:
-/// 1 core / 1 GiB), as millicores (`cpu`) or bytes. Unparsable input (config is checked at load)
-/// gives just the headroom.
-fn scaled(q: &str, n: u32, cpu: bool) -> Quantity {
-    let headroom = if cpu { 1.0 } else { 1024f64.powi(3) };
-    let v = (api::config::parse_quantity(q).unwrap_or(0.0) + headroom) * f64::from(n);
+/// Quota name of the machine count: each machine is exactly one StatefulSet, while backup,
+/// restore and forget pods are not (a `pods` count would let them block or be blocked by machines).
+pub const MACHINE_COUNT_QUOTA: &str = "count/statefulsets.apps";
+/// Per-machine headroom for the RuntimeClass pod overhead, which counts against the quota: 1 core.
+const OVERHEAD_CPU: f64 = 1.0;
+/// … and 2 GiB (the Kata overhead plus what a VM really accounts above its memory limit).
+const OVERHEAD_MEMORY: f64 = 2.0 * 1024.0 * 1024.0 * 1024.0;
+
+/// `n ×` (the per-machine maximum + pod overhead headroom + `backup`, the room for one backup
+/// mover pod), as millicores (`cpu`) or bytes. Unparsable input (config is checked at load; `0`
+/// and `""` mean none) counts as 0.
+fn scaled(max: &str, backup: &str, n: u32, cpu: bool) -> Quantity {
+    let q = |s: &str| api::config::parse_quantity(s).unwrap_or(0.0);
+    let overhead = if cpu { OVERHEAD_CPU } else { OVERHEAD_MEMORY };
+    let v = (q(max) + overhead + q(backup)) * f64::from(n);
     Quantity(if cpu {
         format!("{}m", (v * 1000.0).round() as u64)
     } else {
@@ -159,23 +168,42 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
         .as_ref()
         .and_then(|l| l.max_machines)
         .unwrap_or(cfg.default_max_machines_per_user);
+    // Room for one backup mover pod per machine, only while backups are on.
+    let (backup_cpu, backup_memory) = if cfg.backup.enabled() {
+        (
+            cfg.backup.quota_headroom_cpu.as_str(),
+            cfg.backup.quota_headroom_memory.as_str(),
+        )
+    } else {
+        ("", "")
+    };
     let quota = ResourceQuota {
         metadata: meta(account, "fleet"),
         spec: Some(ResourceQuotaSpec {
             hard: Some(BTreeMap::from([
-                ("pods".to_string(), Quantity(max_machines.to_string())),
+                // Machines, not pods: backup/restore pods must neither count as machines nor be
+                // refused because the account already runs its maximum of machines.
+                (
+                    MACHINE_COUNT_QUOTA.to_string(),
+                    Quantity(max_machines.to_string()),
+                ),
                 // No `persistentvolumeclaims` quota: kept volumes of deleted machines would count
                 // against it and block creating a new machine (cluster test R4). The machine count
-                // is enforced by `pods` here and by the portal (`maxMachines`); kept volumes expire
-                // by `FLEET_RETENTION_VOLUMES`.
+                // is enforced by the StatefulSet count here and by the portal (`maxMachines`);
+                // kept volumes expire by `FLEET_RETENTION_VOLUMES`.
                 // safety net behind the portal's per-machine maximums
                 (
                     "limits.cpu".to_string(),
-                    scaled(&cfg.max_machine_cpu_limit, max_machines, true),
+                    scaled(&cfg.max_machine_cpu_limit, backup_cpu, max_machines, true),
                 ),
                 (
                     "limits.memory".to_string(),
-                    scaled(&cfg.max_machine_memory_limit, max_machines, false),
+                    scaled(
+                        &cfg.max_machine_memory_limit,
+                        backup_memory,
+                        max_machines,
+                        false,
+                    ),
                 ),
             ])),
             ..Default::default()
@@ -628,17 +656,70 @@ spec:
     fn quota_follows_limits() {
         let hard = |o: AccountObjects| o.quota.spec.unwrap().hard.unwrap();
         let h = hard(desired(&account(None), None, &cfg()));
-        assert_eq!(h["pods"].0, "3");
+        // machines are StatefulSets; backup/restore pods are not counted as machines
+        assert_eq!(h[MACHINE_COUNT_QUOTA].0, "3");
+        assert!(!h.contains_key("pods"));
         // kept volumes must never block a new machine (R4): no PVC count in the quota
         assert!(!h.contains_key("persistentvolumeclaims"));
-        // 3 × (16 CPU + 1 overhead headroom), 3 × (64Gi + 1Gi)
+        // backups off: 3 × (16 CPU + 1 overhead headroom), 3 × (64Gi + 2Gi)
         assert_eq!(h["limits.cpu"].0, "51000m");
-        assert_eq!(
-            h["limits.memory"].0,
-            (3u64 * 65 * 1024 * 1024 * 1024).to_string()
-        );
+        assert_eq!(h["limits.memory"].0, (3 * 66 * GI).to_string());
         let h = hard(desired(&account(Some(5)), None, &cfg()));
-        assert_eq!(h["pods"].0, "5");
+        assert_eq!(h[MACHINE_COUNT_QUOTA].0, "5");
+    }
+
+    const GI: u64 = 1024 * 1024 * 1024;
+
+    fn backup_cfg(extra: &[(&str, &str)]) -> Config {
+        let mut vars = vec![
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_MAX_MACHINE_CPU_LIMIT", "8"),
+            ("FLEET_MAX_MACHINE_MEMORY_LIMIT", "14Gi"),
+            ("FLEET_BACKUP_VOLUMES", "home"),
+        ];
+        vars.extend_from_slice(extra);
+        Config::from_vars(vars).unwrap()
+    }
+
+    #[test]
+    fn quota_reserves_one_backup_pod_per_machine() {
+        let hard = |c: &Config, n| desired(&account(Some(n)), None, c).quota.spec.unwrap().hard;
+        let h = hard(&backup_cfg(&[]), 2).unwrap();
+        // 2 × (8 + 1 overhead + 2 backup) CPU, 2 × (14Gi + 2Gi + 2Gi)
+        assert_eq!(h["limits.cpu"].0, "22000m");
+        assert_eq!(h["limits.memory"].0, (2 * 18 * GI).to_string());
+        let c = backup_cfg(&[
+            ("FLEET_BACKUP_QUOTA_HEADROOM_CPU", "500m"),
+            ("FLEET_BACKUP_QUOTA_HEADROOM_MEMORY", "0"),
+        ]);
+        let h = hard(&c, 1).unwrap();
+        assert_eq!(h["limits.cpu"].0, "9500m");
+        assert_eq!(h["limits.memory"].0, (16 * GI).to_string());
+    }
+
+    /// The case that broke a plain limit of 1: one machine at its maximum, with a backup running,
+    /// and the machine pod recreated (restart) while the backup pod still runs.
+    #[test]
+    fn limit_of_one_fits_a_machine_and_a_running_backup() {
+        let c = backup_cfg(&[]);
+        let h = desired(&account(Some(1)), None, &c)
+            .quota
+            .spec
+            .unwrap()
+            .hard
+            .unwrap();
+        let parse = |k: &str| api::config::parse_quantity(&h[k].0).unwrap();
+        assert_eq!(h[MACHINE_COUNT_QUOTA].0, "1");
+        assert_eq!(h["limits.memory"].0, (18 * GI).to_string());
+        // machine pod: its limits + the Kata pod overhead it really accounts (15.25Gi for 14Gi)
+        let machine = (8.0 + 1.0, 15.25 * GI as f64);
+        // backup mover pod with the configured limits (2 CPU / 2Gi)
+        let backup = (2.0, 2.0 * GI as f64);
+        assert!(machine.0 + backup.0 <= parse("limits.cpu"));
+        assert!(machine.1 + backup.1 <= parse("limits.memory"));
+        // the pod count is not limited, so neither the backup nor the restarted machine pod
+        // can be refused for being "one pod too many"
+        assert!(!h.contains_key("pods"));
     }
 
     #[test]

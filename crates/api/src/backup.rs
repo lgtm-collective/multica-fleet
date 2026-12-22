@@ -94,7 +94,14 @@ pub struct BackupConfig {
     pub forget_on_delete: bool,
     /// Image of the forget Job (needs `restic` and `sh`).
     pub forget_image: String,
+    /// Room in the account quota (`limits.cpu` / `limits.memory`) for one backup/restore mover pod
+    /// per machine, added only while backups are enabled; `0` = none.
+    pub quota_headroom_cpu: String,
+    pub quota_headroom_memory: String,
 }
+
+/// Default quota room per machine for its backup mover pod (CPU, memory).
+pub const DEFAULT_QUOTA_HEADROOM: (&str, &str) = ("2", "2Gi");
 
 /// Default image of the forget Job.
 pub const DEFAULT_FORGET_IMAGE: &str = "docker.io/restic/restic:0.18.0";

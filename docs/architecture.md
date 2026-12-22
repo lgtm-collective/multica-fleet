@@ -103,10 +103,15 @@ reconcile and removed with the namespace.
   Recreating a machine under the same name reuses its PVCs and clears the release marker; the
   portal lists only claims of deleted machines and refuses "delete now" while the machine exists.
 
-The account `ResourceQuota` caps `pods` (= machines, since a machine is one pod), `limits.cpu` and
-`limits.memory` (max machines × per-machine maximum + pod overhead headroom). It deliberately does
+The account `ResourceQuota` caps `count/statefulsets.apps` (= machines, since a machine is exactly one
+StatefulSet), `limits.cpu` and `limits.memory`: max machines × (per-machine maximum + pod overhead
+headroom of 1 CPU / 2 GiB + `backup.quotaHeadroom`, default 2 CPU / 2 GiB, while backups are on). It
+deliberately does not cap `pods`: backup, restore and forget pods run next to the machines and must
+neither count as machines nor be refused once the account runs its maximum. The 2 GiB memory headroom
+covers what a Kata VM really accounts above its memory limit (a 14 GiB machine counts 15.25 GiB), so
+with a limit of 1 the machine can still restart while a backup runs. The quota deliberately does
 **not** cap `persistentvolumeclaims`, so kept volumes of deleted machines never block creating a new
-machine; the machine limit is enforced by the quota's `pods` count and by the portal.
+machine; the machine limit is enforced by the quota's StatefulSet count and by the portal.
 
 ## Secrets
 

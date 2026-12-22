@@ -30,7 +30,7 @@ operation:
 | release namespace | `FLEET_SYSTEM_NAMESPACE` (chart: always `.Release.Namespace`; install with `helm -n <namespace>`): namespace of the portal/controller, Account key Secrets, OIDC client secrets and declarative profiles/MCP servers/shared providers/skill sets; unset defaults to `fleet-system`. Account namespaces stay `fleet-<account>` |
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
-| `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
+| `machine.maxMachinesPerUser` | machine (`count/statefulsets.apps`) quota per account and the portal's machine limit; `limits.cpu`/`limits.memory` are this × (`machine.maximums` + 1 CPU / 2 GiB pod overhead + `backup.quotaHeadroom` while backups are on) |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
 | `handoff.mode` | `FLEET_HANDOFF_MODE` (`rwx` default, `rwo`, `local`, `off`), installation-wide and fixed for the deployment — no per-account override in the admin UI and no mode switching; changing it later needs a fresh deployment and restore from backup. `rwx` = ReadWriteMany PVC `handoff`; `rwo` = ReadWriteOnce PVC `handoff-rwo` (`storage.handoffRwoStorageClassName` / `FLEET_HANDOFF_RWO_STORAGE_CLASS`, empty = `storage.storageClassName`), all machines of the account on one node — that node must fit them all (`maxMachines` × machine size); `local` = per-machine ledger in `/data/handoff`, handoff only within one machine; `off` = no handoff |
@@ -499,6 +499,13 @@ accountNamespace:
 
 Without privileged movers, set `moverSecurityContext` in the template to the UID/GID of the machine
 user of the image instead; otherwise the mover cannot read every file or restore the owners.
+
+Mover pods run in the account namespace and count against its quota (`limits.cpu`/`limits.memory`, so
+they need limits, e.g. VolSync `moverResources`), but not as machines: the quota counts machines as
+StatefulSets, not pods. While backups are on, the controller adds `backup.quotaHeadroom` (default
+2 CPU / 2 GiB, `FLEET_BACKUP_QUOTA_HEADROOM_CPU`/`_MEMORY`, `"0"` = none) per machine to the
+account quota; set it to at least the mover pods' limits, so a backup of every machine fits next
+to the machines even at `maxMachinesPerUser: 1`.
 
 ### Backup status
 

@@ -515,6 +515,14 @@ impl Reader<'_> {
                 .opt("FLEET_BACKUP_FORGET_IMAGE")
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| crate::backup::DEFAULT_FORGET_IMAGE.into()),
+            quota_headroom_cpu: self.headroom(
+                "FLEET_BACKUP_QUOTA_HEADROOM_CPU",
+                crate::backup::DEFAULT_QUOTA_HEADROOM.0,
+            )?,
+            quota_headroom_memory: self.headroom(
+                "FLEET_BACKUP_QUOTA_HEADROOM_MEMORY",
+                crate::backup::DEFAULT_QUOTA_HEADROOM.1,
+            )?,
             restore_in_place_objects,
             restore_objects,
             restore_data_source_ref,
@@ -564,6 +572,14 @@ impl Reader<'_> {
                 expected: "a quantity like 16, 500m, 64Gi, 1Ti",
             }),
         }
+    }
+    /// A quantity like [`Self::quantity`], or `0` for none.
+    fn headroom(&self, var: &'static str, default: &str) -> Result<String, ConfigError> {
+        let v = self.string(var, default);
+        if v == "0" {
+            return Ok(v);
+        }
+        self.quantity(var, default)
     }
     fn bytes(&self, var: &'static str, default: &str) -> Result<u64, ConfigError> {
         let v = self.string(var, default);
@@ -825,6 +841,21 @@ mod tests {
         assert!(c.backup.restore_enabled());
         assert!(!c.backup.forget_on_delete);
         assert_eq!(c.backup.forget_image, crate::backup::DEFAULT_FORGET_IMAGE);
+        assert_eq!(
+            (
+                c.backup.quota_headroom_cpu.as_str(),
+                c.backup.quota_headroom_memory.as_str()
+            ),
+            crate::backup::DEFAULT_QUOTA_HEADROOM
+        );
+        let c = cfg(&[
+            ("FLEET_BACKUP_QUOTA_HEADROOM_CPU", "0"),
+            ("FLEET_BACKUP_QUOTA_HEADROOM_MEMORY", "512Mi"),
+        ])
+        .unwrap();
+        assert_eq!(c.backup.quota_headroom_cpu, "0");
+        assert_eq!(c.backup.quota_headroom_memory, "512Mi");
+        assert!(cfg(&[("FLEET_BACKUP_QUOTA_HEADROOM_CPU", "lots")]).is_err());
         for (var, bad) in [
             ("FLEET_BACKUP_RESTORE_OBJECTS", "kind: X"),
             ("FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS", "kind: X"),

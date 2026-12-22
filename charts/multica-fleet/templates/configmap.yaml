@@ -79,6 +79,8 @@ data:
     "FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS" $v.backup.restore.inPlaceObjects
     "FLEET_BACKUP_FORGET_ON_DELETE" $v.backup.forgetOnDelete
     "FLEET_BACKUP_FORGET_IMAGE" $v.backup.forgetImage
+    "FLEET_BACKUP_QUOTA_HEADROOM_CPU" $v.backup.quotaHeadroom.cpu
+    "FLEET_BACKUP_QUOTA_HEADROOM_MEMORY" $v.backup.quotaHeadroom.memory
     "FLEET_BACKUP_RESTORE_DATA_SOURCE_REF" (include "fleet.jsonMap" $v.backup.restore.dataSourceRef)
     "FLEET_ACCOUNT_NAMESPACE_LABELS" (include "fleet.jsonMap" $v.accountNamespace.labels)
     "FLEET_ACCOUNT_NAMESPACE_ANNOTATIONS" (include "fleet.jsonMap" $v.accountNamespace.annotations)

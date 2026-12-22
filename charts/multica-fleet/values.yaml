@@ -90,7 +90,8 @@ machine:
     memoryLimit: 16Gi
   # Highest values a user may pick in the portal (FLEET_MAX_MACHINE_CPU_LIMIT,
   # FLEET_MAX_MACHINE_MEMORY_LIMIT, FLEET_MAX_STORAGE_DATA_SIZE); the account quota caps
-  # limits.cpu / limits.memory at maxMachinesPerUser × these (+ pod overhead headroom).
+  # limits.cpu / limits.memory at maxMachinesPerUser × (these + pod overhead headroom of 1 CPU /
+  # 2Gi + backup.quotaHeadroom while backups are on).
   maximums:
     cpuLimit: "16"
     memoryLimit: 64Gi
@@ -228,6 +229,12 @@ backup:
   # repository. Off: repositories stay, so a new machine can still restore from them.
   forgetOnDelete: false
   forgetImage: ""          # FLEET_BACKUP_FORGET_IMAGE (default docker.io/restic/restic:0.18.0)
+  # FLEET_BACKUP_QUOTA_HEADROOM_CPU / _MEMORY: room in each account quota for one backup/restore
+  # mover pod per machine, added to limits.cpu / limits.memory only while `volumes` is set. Must
+  # cover the mover pods' limits (e.g. VolSync moverResources); "0" = none.
+  quotaHeadroom:
+    cpu: "2"
+    memory: 2Gi
   # Extra ClusterRole rules so the controller may apply `objects`, e.g.
   #   - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
   rbacRules: []
