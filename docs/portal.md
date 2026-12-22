@@ -313,8 +313,13 @@ newest model call's token usage from the CLI's own session store (Claude Code tr
 rollout, Pi / Oh My Pi session) and reports it in `GET /v1/tasks` as
 `context` (`used`, `window`, `model`, `compactions`, `history`), see `crates/fleet-agent/src/context.rs`.
 The window comes from the session (Codex), the CLI's model catalog (Pi
-`models.json`, OMP `models.yml`) or a small table by model name; Claude is 200k, or 1M for `[1m]`
-models or once more is used. Without a known window only the absolute value is shown. A
+`models.json`, OMP `models.yml`) or a small table by model name. Claude Code tasks follow Claude
+Code's own rules: 1M for models with a native 1M window (Fable, Mythos, Opus 4.7 and later, Sonnet 5
+and later, Haiku 5.5 and later, and the `opus` / `sonnet` / `haiku` aliases), for `[1m]` models (from
+`--model`, `ANTHROPIC_MODEL` or the transcript) and once more is used; 200k for older models
+(Opus / Sonnet 4.6 without `[1m]`, Haiku 4.5, …) and for every model with
+`CLAUDE_CODE_DISABLE_1M_CONTEXT`; `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for model IDs Claude Code does
+not recognize. Without a known window only the absolute value is shown. A
 background loop records a point every `FLEET_AGENT_CONTEXT_SECONDS` (10 s) per task; the history
 ends with the task and is lost on a fleet-agent restart.
 

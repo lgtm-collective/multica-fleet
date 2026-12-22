@@ -8,7 +8,7 @@
 //!
 //! | CLI | Store | Used | Window |
 //! |---|---|---|---|
-//! | `claude` | `$CLAUDE_CONFIG_DIR/projects/<slug(cwd)>/*.jsonl` | last `assistant` `message.usage`: input + cache read + cache creation + output | 200k; 1M for `[1m]` models or when more is used |
+//! | `claude` | `$CLAUDE_CONFIG_DIR/projects/<slug(cwd)>/*.jsonl` | last `assistant` `message.usage`: input + cache read + cache creation + output | Claude Code's rules ([`claude_code_window`]): 1M for models with a native 1M window (Fable, Mythos, Opus 4.7+, Sonnet 5+, Haiku 5.5+), for `[1m]` and when more is used; else 200k; 200k for all with `CLAUDE_CODE_DISABLE_1M_CONTEXT` |
 //! | `codex` | open `rollout-*.jsonl` (or `$CODEX_HOME/sessions`) | last `token_count` event `info.last_token_usage.total_tokens` | `info.model_context_window` |
 //! | `pi`, `omp` | `~/.pi/agent/sessions`, `~/.omp/agent/sessions` (or `--session`, `--session-dir`) | last assistant `usage`: `totalTokens` (or the sum of its parts) | `models.json` / `models.yml` `contextWindow` |
 //!
@@ -213,7 +213,6 @@ pub fn window_of_model(model: &str) -> Option<u64> {
     let m = model.to_ascii_lowercase();
     let table: &[(&str, u64)] = &[
         ("[1m]", 1_000_000),
-        ("claude", 200_000),
         ("gpt-5", 400_000),
         ("gpt-4.1", 1_047_576),
         ("gpt-4o", 128_000),
@@ -229,7 +228,114 @@ pub fn window_of_model(model: &str) -> Option<u64> {
         ("grok-code", 256_000),
         ("grok-4", 256_000),
     ];
+    if let Some(c) = claude_model(&m) {
+        return Some(if c.api_1m() { 1_000_000 } else { 200_000 });
+    }
     table.iter().find(|(k, _)| m.contains(k)).map(|(_, w)| *w)
+}
+
+/// A Claude model recognized in a model ID: family and version (`None` = an alias such as
+/// `opus`, which Claude Code resolves to the current version).
+#[derive(Debug, PartialEq)]
+struct ClaudeModel {
+    family: &'static str,
+    version: Option<(u32, u32)>,
+}
+
+impl ClaudeModel {
+    /// Has a 1M window without `[1m]` in Claude Code (and on the API from these versions on).
+    fn native_1m(&self) -> bool {
+        let Some(v) = self.version else {
+            return true; // the aliases resolve to current models, all with a native 1M window
+        };
+        match self.family {
+            "fable" | "mythos" => true,
+            "opus" => v >= (4, 7),
+            "sonnet" => v >= (5, 0),
+            "haiku" => v >= (5, 5),
+            _ => false,
+        }
+    }
+
+    /// Context window on the Messages API: Opus / Sonnet 4.6 also have 1M there.
+    fn api_1m(&self) -> bool {
+        self.native_1m()
+            || matches!(self.family, "opus" | "sonnet") && self.version.is_some_and(|v| v >= (4, 6))
+    }
+}
+
+/// The Claude model in a lowercase ID: `claude-opus-5-5`, `claude-sonnet-4-5-20250929`,
+/// `us.anthropic.claude-opus-4-8`, `claude-3-5-sonnet-20241022`, `opus[1m]`, `best`.
+fn claude_model(m: &str) -> Option<ClaudeModel> {
+    let m = m.replace("[1m]", "");
+    let words: Vec<&str> = m.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    if let [alias] = words.as_slice() {
+        let family = match *alias {
+            "opus" | "best" | "default" | "opusplan" => "opus",
+            "sonnet" => "sonnet",
+            "haiku" => "haiku",
+            "fable" => "fable",
+            _ => return None,
+        };
+        return Some(ClaudeModel {
+            family,
+            version: None,
+        });
+    }
+    let claude = words.iter().position(|w| *w == "claude")?;
+    let words = &words[claude + 1..];
+    let (at, family) = words.iter().enumerate().find_map(|(i, w)| {
+        ["opus", "sonnet", "haiku", "fable", "mythos"]
+            .into_iter()
+            .find(|f| f == w)
+            .map(|f| (i, f))
+    })?;
+    // version numbers are short (a date such as 20250929 is not one)
+    let nums = |ws: &[&str]| -> Vec<u32> {
+        ws.iter()
+            .take_while(|w| w.len() <= 2 && w.chars().all(|c| c.is_ascii_digit()))
+            .filter_map(|w| w.parse().ok())
+            .collect()
+    };
+    let mut v = nums(&words[at + 1..]);
+    if v.is_empty() {
+        v = nums(&words[..at]); // claude-3-5-sonnet-…
+    }
+    let version = match v.as_slice() {
+        [] => None,
+        [major] => Some((*major, 0)),
+        [major, minor, ..] => Some((*major, *minor)),
+    };
+    Some(ClaudeModel { family, version })
+}
+
+/// The context window Claude Code gives a session on `model` (`--model` / `ANTHROPIC_MODEL`
+/// value or the transcript's model): 1M for a native 1M model or with `[1m]`, 200k otherwise,
+/// 200k for every model with `CLAUDE_CODE_DISABLE_1M_CONTEXT`. An ID Claude Code does not
+/// recognize takes `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, else the known window of the model, else
+/// the 1M Claude Code assumes.
+pub fn claude_code_window(
+    model: &str,
+    one_m: bool,
+    disable_1m: bool,
+    max_context: Option<u64>,
+) -> Option<u64> {
+    let m = model.to_ascii_lowercase();
+    if m.is_empty() {
+        return None;
+    }
+    let one_m = (one_m || m.contains("[1m]")) && !disable_1m;
+    let Some(c) = claude_model(&m) else {
+        return max_context
+            .filter(|_| !one_m)
+            .or_else(|| (!one_m).then(|| window_of_model(&m)).flatten())
+            .or(Some(if disable_1m { 200_000 } else { 1_000_000 }));
+    };
+    Some(if (c.native_1m() || one_m) && !disable_1m {
+        1_000_000
+    } else {
+        200_000
+    })
 }
 
 /// `contextWindow` of `model` in Pi's `models.json` (`providers.<name>.models[]`).
@@ -456,9 +562,29 @@ pub fn locate(v: &ProcView) -> Option<PathBuf> {
 
 /// Reads `source` for a CLI and fills the window from catalogs and the fallback table.
 pub fn read(v: &ProcView, source: &Path) -> Option<Reading> {
-    let model_arg = v.arg(&["--model", "-m"]).unwrap_or_default().to_string();
+    let mut model_arg = v.arg(&["--model", "-m"]).unwrap_or_default().to_string();
+    if v.cli == "claude" && model_arg.is_empty() {
+        model_arg = v.var("ANTHROPIC_MODEL").unwrap_or_default().to_string();
+    }
     let mut r = match v.cli {
-        "claude" => read_claude(source)?,
+        "claude" => {
+            let mut r = read_claude(source)?;
+            let disable_1m = v
+                .var("CLAUDE_CODE_DISABLE_1M_CONTEXT")
+                .is_some_and(|x| !matches!(x, "0" | "false"));
+            let max_context = v
+                .var("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+                .and_then(|x| x.trim().parse().ok())
+                .filter(|n| *n > 0);
+            let one_m = model_arg.to_ascii_lowercase().contains("[1m]");
+            let model = if r.model.is_empty() {
+                &model_arg
+            } else {
+                &r.model
+            };
+            r.window = claude_code_window(model, one_m, disable_1m, max_context);
+            r
+        }
         "codex" => read_codex(source)?,
         "pi" | "omp" => read_pi(source)?,
         _ => return None,
@@ -727,6 +853,110 @@ mod tests {
         assert_eq!(window_of_model("claude-sonnet-4-5"), Some(200_000));
         assert_eq!(window_of_model("opus[1m]"), Some(1_000_000));
         assert_eq!(window_of_model("something-new"), None);
+    }
+
+    #[test]
+    fn claude_models_are_recognized() {
+        let c = |m: &str| claude_model(m).map(|c| (c.family, c.version));
+        assert_eq!(c("claude-opus-5-5"), Some(("opus", Some((5, 5)))));
+        assert_eq!(c("claude-opus-5"), Some(("opus", Some((5, 0)))));
+        assert_eq!(c("claude-opus-4-20250514"), Some(("opus", Some((4, 0)))));
+        assert_eq!(
+            c("claude-sonnet-4-5@20250929"),
+            Some(("sonnet", Some((4, 5))))
+        );
+        assert_eq!(
+            c("us.anthropic.claude-opus-4-8"),
+            Some(("opus", Some((4, 8))))
+        );
+        assert_eq!(
+            c("claude-3-5-sonnet-20241022"),
+            Some(("sonnet", Some((3, 5))))
+        );
+        assert_eq!(c("claude-fable-5-2[1m]"), Some(("fable", Some((5, 2)))));
+        assert_eq!(c("sonnet[1m]"), Some(("sonnet", None)));
+        assert_eq!(c("best"), Some(("opus", None)));
+        assert_eq!(c("glm-4.6"), None);
+        assert_eq!(c("my-gateway-opus"), None);
+    }
+
+    #[test]
+    fn claude_code_windows() {
+        let w = |m: &str| claude_code_window(m, false, false, None);
+        // native 1M: no [1m] needed
+        for m in [
+            "claude-opus-5-5",
+            "claude-opus-4-7",
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+            "claude-mythos-5-1",
+            "opus",
+            "haiku",
+        ] {
+            assert_eq!(w(m), Some(1_000_000), "{m}");
+        }
+        // 200k unless [1m]
+        for m in [
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-sonnet-4-5-20250929",
+            "claude-haiku-4-5",
+            "claude-opus-4-5",
+        ] {
+            assert_eq!(w(m), Some(200_000), "{m}");
+        }
+        assert_eq!(w("claude-opus-4-6[1m]"), Some(1_000_000));
+        assert_eq!(
+            claude_code_window("claude-opus-4-6", true, false, None),
+            Some(1_000_000)
+        );
+        // CLAUDE_CODE_DISABLE_1M_CONTEXT: 200k for all
+        assert_eq!(
+            claude_code_window("claude-opus-5-5[1m]", true, true, None),
+            Some(200_000)
+        );
+        // unrecognized IDs: CLAUDE_CODE_MAX_CONTEXT_TOKENS, the known window, else 1M
+        assert_eq!(
+            claude_code_window("my-gateway-opus", false, false, Some(400_000)),
+            Some(400_000)
+        );
+        assert_eq!(w("glm-4.6"), Some(200_000));
+        assert_eq!(w("my-gateway-opus"), Some(1_000_000));
+        assert_eq!(w(""), None);
+        // the Messages API window (other CLIs): Opus / Sonnet 4.6 are 1M there
+        assert_eq!(window_of_model("claude-opus-4-6"), Some(1_000_000));
+        assert_eq!(window_of_model("claude-opus-5-5"), Some(1_000_000));
+        assert_eq!(window_of_model("claude-haiku-4-5"), Some(200_000));
+    }
+
+    #[test]
+    fn claude_task_on_a_1m_model_reports_1m() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let proc_root = d.path().join("proc");
+        for (pid, env) in [(40, ""), (41, " CLAUDE_CODE_DISABLE_1M_CONTEXT=1")] {
+            let cwd = d.path().join(format!("w{pid}"));
+            std::fs::create_dir_all(&cwd).unwrap();
+            let slug = claude_slug(&cwd.to_string_lossy());
+            write(
+                &home,
+                &format!(".claude/projects/{slug}/a.jsonl"),
+                r#"{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":50000}}}"#,
+            );
+            proc_with(
+                &proc_root,
+                pid,
+                &cwd,
+                &format!("HOME={}{env}", home.display()),
+            );
+        }
+        let tr = Tracker::default();
+        let mut tasks = vec![task(40, "claude"), task(41, "claude")];
+        tr.observe(&mut tasks, &HashMap::new(), &proc_root, 100.0);
+        let window = |i: usize| tasks[i].context.as_ref().unwrap().window;
+        assert_eq!((window(0), window(1)), (Some(1_000_000), Some(200_000)));
     }
 
     fn proc_with(root: &Path, pid: u32, cwd: &Path, env: &str) {
