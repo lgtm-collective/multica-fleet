@@ -429,6 +429,10 @@ pub async fn delete_in_place(ctx: &Ctx, machine: &api::Machine, account: &str, v
 
 /// The forget Job of a volume (`FLEET_BACKUP_FORGET_ON_DELETE`): restic with the credentials of
 /// Secret `<pvc>-restic-forget`, labelled like the mover pods so `allow-backup-egress` applies.
+/// Requests and limits (CPU, memory) of the forget Job's container.
+pub const FORGET_REQUESTS: (&str, &str) = ("100m", "256Mi");
+pub const FORGET_LIMITS: (&str, &str) = ("1", "1Gi");
+
 pub fn forget_job(
     backup: &api::backup::BackupConfig,
     ns: &str,
@@ -436,8 +440,15 @@ pub fn forget_job(
 ) -> k8s_openapi::api::batch::v1::Job {
     use k8s_openapi::api::batch::v1::{Job, JobSpec};
     use k8s_openapi::api::core::v1::{
-        Container, EnvFromSource, EnvVar, PodSpec, PodTemplateSpec, SecretEnvSource,
-        SecurityContext,
+        Container, EnvFromSource, EnvVar, PodSpec, PodTemplateSpec, ResourceRequirements,
+        SecretEnvSource, SecurityContext,
+    };
+    use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+    let quantities = |cpu: &str, memory: &str| {
+        BTreeMap::from([
+            ("cpu".to_string(), Quantity(cpu.into())),
+            ("memory".to_string(), Quantity(memory.into())),
+        ])
     };
     let mut labels = backup.mover_pod_labels.clone();
     labels.insert(BACKUP_OF_LABEL.into(), pvc.into());
@@ -473,6 +484,13 @@ pub fn forget_job(
                             "-c".into(),
                             api::backup::FORGET_SCRIPT.into(),
                         ]),
+                        // The account quota caps limits.cpu/limits.memory: a pod without limits
+                        // is refused there. They fit in the share of the deleted machine.
+                        resources: Some(ResourceRequirements {
+                            requests: Some(quantities(FORGET_REQUESTS.0, FORGET_REQUESTS.1)),
+                            limits: Some(quantities(FORGET_LIMITS.0, FORGET_LIMITS.1)),
+                            ..Default::default()
+                        }),
                         env: Some(vec![EnvVar {
                             name: "RESTIC_CACHE_DIR".into(),
                             value: Some("/tmp/restic-cache".into()),
@@ -697,6 +715,12 @@ mod tests {
             "web-home-restic-forget"
         );
         assert!(c.command.as_ref().unwrap()[2].contains("restic forget --prune"));
+        // the account quota refuses pods without CPU/memory limits
+        let r = c.resources.as_ref().unwrap();
+        let limits = r.limits.as_ref().unwrap();
+        assert_eq!(limits["cpu"].0, FORGET_LIMITS.0);
+        assert_eq!(limits["memory"].0, FORGET_LIMITS.1);
+        assert_eq!(r.requests.as_ref().unwrap()["memory"].0, FORGET_REQUESTS.1);
     }
 
     #[test]

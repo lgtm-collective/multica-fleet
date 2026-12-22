@@ -620,7 +620,8 @@ machine restores from (`restoreFrom: <old machine>`). With `backup.forgetOnDelet
 `storage.reclaimPolicy: Delete`, when a kept volume expires under `Retain`. It runs
 `restic forget --prune` over every snapshot of the volume's repository (image `backup.forgetImage`,
 default `docker.io/restic/restic:0.18.0`; credentials in Secret `<pvc>-restic-forget`, owned by the
-Job; pod labels `backup.moverPodLabels`, so `allow-backup-egress` applies) and is removed a week
+Job; pod labels `backup.moverPodLabels`, so `allow-backup-egress` applies; requests 100m CPU / 256Mi,
+limits 1 CPU / 1Gi, as the account quota refuses pods without limits) and is removed a week
 after it finished. Deleting a whole account deletes its namespace and starts no Jobs.
 
 Labels, annotations and objects never restart a machine (they are not part of the pod template).
