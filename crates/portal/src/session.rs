@@ -117,8 +117,16 @@ pub fn store(jar: PrivateCookieJar, cfg: &CookieConfig, s: &Session) -> PrivateC
     )
 }
 
+/// The removal cookie needs the same `Secure` attribute: browsers ignore a `__Host-` Set-Cookie
+/// without it, which would leave the session in place after logout.
 pub fn clear(jar: PrivateCookieJar, cfg: &CookieConfig) -> PrivateCookieJar {
-    jar.remove(Cookie::build(cfg.name()).path("/"))
+    jar.remove(
+        Cookie::build(cfg.name())
+            .path("/")
+            .secure(cfg.secure)
+            .http_only(true)
+            .same_site(SameSite::Lax),
+    )
 }
 
 pub fn load(jar: &PrivateCookieJar, cfg: &CookieConfig) -> Option<Session> {

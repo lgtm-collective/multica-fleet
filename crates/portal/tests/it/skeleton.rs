@@ -160,6 +160,10 @@ async fn logout_checks_csrf_and_clears_cookie() {
     let set = r.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(set.starts_with("__Host-fleet-session=;"), "{set}");
     assert!(set.contains("Max-Age=0"), "{set}");
+    // browsers ignore a `__Host-` cookie without Secure: the removal would not log out
+    for attr in ["Secure", "Path=/", "HttpOnly"] {
+        assert!(set.contains(attr), "{attr} missing in {set}");
+    }
 }
 
 #[test]
