@@ -170,6 +170,7 @@ spec:
             - {name: RUST_LOG, value: {{ $p.logLevel | quote }}}
             - {name: FLEET_PORTAL_URL, value: {{ $p.url | trimSuffix "/" | quote }}}
             - {name: FLEET_PORTAL_LISTEN, value: "0.0.0.0:8080"}
+            - {name: FLEET_PORTAL_METRICS_LISTEN, value: {{ printf "0.0.0.0:%v" $p.metricsPort | quote }}}
             - {name: FLEET_PORTAL_SESSION_TTL, value: {{ $p.sessionTTL | quote }}}
             - {name: FLEET_PORTAL_OIDC_PROVIDERS_FILE, value: /etc/fleet/providers/providers.yaml}
             - {name: FLEET_PORTAL_SESSION_KEY_FILE, value: /etc/fleet/session-key/key}
@@ -188,6 +189,7 @@ spec:
             {{- end }}
           ports:
             - {name: http, containerPort: 8080}
+            - {name: metrics, containerPort: {{ $p.metricsPort }}}
           readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 10
@@ -249,6 +251,57 @@ spec:
     app.kubernetes.io/component: portal
   ports:
     - {name: http, port: {{ $p.service.port }}, targetPort: http}
+{{- $m := $p.metrics }}
+{{- if or $m.service $m.serviceMonitor.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-metrics
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: portal
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: portal
+  ports:
+    - {name: metrics, port: {{ $p.metricsPort }}, targetPort: metrics}
+{{- end }}
+{{- if $m.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: portal
+  endpoints:
+    - {port: metrics, path: /metrics, interval: {{ $m.serviceMonitor.interval }}}
+{{- end }}
+{{- if $m.grafanaDashboard.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-dashboard
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    {{- with $m.grafanaDashboard.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $m.grafanaDashboard.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  multica-fleet-portal.json: |-
+    {{- .Files.Get "dashboards/portal.json" | nindent 4 }}
+{{- end }}
 {{- if $p.ingress.enabled }}
 {{- $host := $p.ingress.host | default (regexReplaceAll "^https?://([^/:]+).*$" $p.url "${1}") }}
 ---

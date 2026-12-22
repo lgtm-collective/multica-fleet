@@ -36,6 +36,9 @@ pub struct Config {
     /// Public base URL of the portal (redirect URIs, `Secure` cookies), e.g. `https://fleet.example`.
     pub portal_url: Option<String>,
     pub portal_listen: String,
+    /// Listen address of the portal's `/metrics` (`FLEET_PORTAL_METRICS_LISTEN`); empty turns
+    /// it off. A port of its own, so the public ingress never serves the metrics.
+    pub portal_metrics_listen: String,
     /// File with ≥64 random bytes; encrypts and signs the session cookie.
     pub portal_session_key_file: Option<String>,
     pub portal_session_ttl: Duration,
@@ -224,6 +227,7 @@ impl Config {
                 .opt("FLEET_PORTAL_URL")
                 .map(|u| u.trim_end_matches('/').to_string()),
             portal_listen: r.string("FLEET_PORTAL_LISTEN", "0.0.0.0:8080"),
+            portal_metrics_listen: r.string("FLEET_PORTAL_METRICS_LISTEN", "0.0.0.0:8082"),
             portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
             portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
             portal_machine_log_lines: {
@@ -739,6 +743,7 @@ mod tests {
         assert_eq!(c.multica_server_url, "http://multica:8080");
         assert!(c.portal_require_email_match);
         assert_eq!(c.portal_listen, "0.0.0.0:8080");
+        assert_eq!(c.portal_metrics_listen, "0.0.0.0:8082");
         assert_eq!(c.portal_session_ttl, Duration::from_secs(8 * 3600));
         assert_eq!(c.portal_machine_log_lines, 500);
         assert_eq!(c.portal_audit_max_file_size, 64 * 1024 * 1024);

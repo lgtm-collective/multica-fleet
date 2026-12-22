@@ -220,7 +220,15 @@ pub async fn ws_handler(
         header::AUTHORIZATION,
         HeaderValue::from_str(&format!("Bearer {token}")).expect("hex token"),
     );
-    let (upstream, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| {
+    let connecting = Instant::now();
+    let connected = tokio_tungstenite::connect_async(req).await;
+    let code = match &connected {
+        Ok((_, r)) => r.status().as_str().to_string(),
+        Err(tungstenite::Error::Http(r)) => r.status().as_str().to_string(),
+        Err(_) => "unreachable".into(),
+    };
+    crate::metrics::get().agent_request("GET", "/v1/terminal", &code, connecting.elapsed());
+    let (upstream, _) = connected.map_err(|e| {
         tracing::warn!(machine = %name, %ns, error = %e, "terminal: fleet-agent not reachable");
         AppError(
             StatusCode::BAD_GATEWAY,
@@ -234,7 +242,9 @@ pub async fn ws_handler(
         .await;
     Ok(ws.on_upgrade(move |socket| async move {
         let started = Instant::now();
+        let open = crate::metrics::get().terminal_opened();
         pump(socket, upstream).await;
+        drop(open);
         st.0.audit
             .record(Audit::event(
                 &user,

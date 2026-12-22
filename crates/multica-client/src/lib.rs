@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::fmt;
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
@@ -211,6 +212,53 @@ impl From<reqwest::Error> for Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Called after every Multica request with `(method, route, code, elapsed)`: `route` is the path
+/// with its IDs replaced by `{id}` ([`route_of`]), `code` the HTTP status (`"200"`) or `"timeout"`
+/// / `"unreachable"` when no answer came. The portal records these as Prometheus metrics.
+pub type Observer = fn(&str, &str, &str, Duration);
+
+static OBSERVER: OnceLock<Observer> = OnceLock::new();
+
+/// Sets the process-wide [`Observer`] (the first call wins).
+pub fn set_observer(f: Observer) {
+    let _ = OBSERVER.set(f);
+}
+
+/// Path segments of the Multica API that are names, not IDs.
+const ROUTE_WORDS: &[&str] = &[
+    "api",
+    "auth",
+    "google",
+    "config",
+    "me",
+    "tokens",
+    "workspaces",
+    "members",
+    "runtimes",
+    "models",
+    "agents",
+    "tasks",
+    "messages",
+    "archive",
+];
+
+/// The path with every segment that is not a known API word replaced by `{id}`, so metric labels
+/// stay bounded (`/api/agents/a1/tasks` → `/api/agents/{id}/tasks`).
+pub fn route_of(path: &str) -> String {
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .map(|p| if ROUTE_WORDS.contains(&p) { p } else { "{id}" })
+        .collect();
+    format!("/{}", parts.join("/"))
+}
+
+fn observe(method: &Method, route: &str, code: &str, elapsed: Duration) {
+    if let Some(f) = OBSERVER.get() {
+        f(method.as_str(), route, code, elapsed);
+    }
+}
 
 /// `GET /api/me`
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -578,7 +626,25 @@ impl Client {
     }
 
     async fn send(rb: RequestBuilder) -> Result<reqwest::Response> {
-        let resp = rb.send().await?;
+        let (http, req) = rb.build_split();
+        let req = req?;
+        let (method, route) = (req.method().clone(), route_of(req.url().path()));
+        let started = Instant::now();
+        let resp = match http.execute(req).await {
+            Ok(r) => {
+                observe(&method, &route, r.status().as_str(), started.elapsed());
+                r
+            }
+            Err(e) => {
+                let code = if e.is_timeout() {
+                    "timeout"
+                } else {
+                    "unreachable"
+                };
+                observe(&method, &route, code, started.elapsed());
+                return Err(e.into());
+            }
+        };
         let status = resp.status();
         if status.is_success() {
             return Ok(resp);
@@ -766,6 +832,21 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn route_of_hides_ids() {
+        assert_eq!(route_of("/api/me"), "/api/me");
+        assert_eq!(
+            route_of("/api/agents/0b1c-2d/tasks"),
+            "/api/agents/{id}/tasks"
+        );
+        assert_eq!(
+            route_of("/api/runtimes/r1/models/req-1"),
+            "/api/runtimes/{id}/models/{id}"
+        );
+        assert_eq!(route_of("/multica/api/config"), "/{id}/api/config");
+        assert_eq!(route_of("/"), "/");
+    }
 
     async fn setup() -> (MockServer, Client) {
         let server = MockServer::start().await;

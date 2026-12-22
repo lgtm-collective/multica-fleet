@@ -79,6 +79,15 @@ async fn main() {
         tracing::warn!("{w}");
     }
     let listen = config.portal_listen.clone();
+    portal::metrics::install();
+    if !config.portal_metrics_listen.is_empty() {
+        let metrics_listen = config.portal_metrics_listen.clone();
+        tokio::spawn(async move {
+            if let Err(e) = portal::metrics::serve(metrics_listen.clone()).await {
+                fail(format!("metrics listen {metrics_listen}: {e}"));
+            }
+        });
+    }
     let app = router(Portal {
         config,
         providers,

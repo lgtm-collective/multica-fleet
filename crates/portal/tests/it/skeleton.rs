@@ -187,3 +187,29 @@ fn set_cookie_attributes() {
     }
     assert!(!set.contains("alice"), "cookie must be encrypted: {set}");
 }
+
+#[tokio::test]
+async fn metrics_record_route_templates_and_logins() {
+    for uri in [
+        "/healthz",
+        "/machines/web-42/terminal",
+        "/no-such-page-9f3",
+        "/auth/kanidm/callback?state=x&code=y",
+    ] {
+        let _ = send(Request::get(uri).body(Body::empty()).unwrap()).await;
+    }
+    let o = portal::metrics::get().render();
+    let count = |route: &str| {
+        format!(
+            "fleet_portal_http_request_duration_seconds_count{{method=\"GET\",route=\"{route}\""
+        )
+    };
+    assert!(o.contains(&count("/healthz")), "{o}");
+    assert!(o.contains(&count("/machines/{name}/terminal")), "{o}");
+    assert!(o.contains(&count("unmatched")), "{o}");
+    assert!(!o.contains("web-42") && !o.contains("no-such-page"), "{o}");
+    assert!(
+        o.contains("fleet_portal_logins_total{provider=\"kanidm\",result=\"expired\"}"),
+        "{o}"
+    );
+}

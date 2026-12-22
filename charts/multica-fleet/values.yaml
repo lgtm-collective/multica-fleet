@@ -68,6 +68,20 @@ portal:
     storageClassName: ""
   service:
     port: 80
+  # Prometheus metrics (/metrics) on a port of its own (FLEET_PORTAL_METRICS_LISTEN), never on the
+  # public Service/Ingress. Metric list: docs/operations.md → Metrics and health.
+  metricsPort: 8082
+  metrics:
+    service: true            # ClusterIP Service <release>-portal-metrics
+    serviceMonitor:          # needs the Prometheus Operator CRDs
+      enabled: false
+      interval: 30s
+      labels: {}
+    grafanaDashboard:        # ConfigMap with the "multica-fleet portal" dashboard JSON
+      enabled: false
+      # labels the Grafana dashboard sidecar selects (kube-prometheus-stack: grafana_dashboard: "1")
+      labels: {grafana_dashboard: "1"}
+      annotations: {}        # e.g. {grafana_folder: multica-fleet}
   ingress:
     enabled: false
     className: ""

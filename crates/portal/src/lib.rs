@@ -11,6 +11,7 @@ pub mod groups;
 pub mod limits;
 pub mod machine_stats;
 pub mod machines;
+pub mod metrics;
 pub mod oidc;
 pub mod prefetch;
 pub mod profiles;
@@ -188,6 +189,7 @@ pub fn router(portal: Portal) -> Router {
         // even with an existing session cookie. Login/static/health stay reachable.
         .layer(middleware::from_fn_with_state(state.clone(), block_gate))
         .layer(middleware::map_response(security_headers))
+        .layer(middleware::from_fn(metrics::track))
         .with_state(state)
 }
 
@@ -218,6 +220,7 @@ async fn block_gate(
     let Some(s) = session::load(&jar, cfg) else {
         return next.run(req).await;
     };
+    metrics::get().seen(&format!("{}/{}", s.provider, s.subject));
     match st.0.account_of(&s).await {
         Ok(Some(a)) if a.spec.blocked => {
             let reason = a
@@ -277,6 +280,7 @@ impl AppError {
             && api.code == 403
             && api.message.contains("exceeded quota")
         {
+            metrics::get().kube_error("quota");
             return AppError(
                 StatusCode::CONFLICT,
                 format!(
@@ -286,6 +290,7 @@ impl AppError {
                 ),
             );
         }
+        metrics::get().kube_error("unavailable");
         AppError(
             StatusCode::SERVICE_UNAVAILABLE,
             "The cluster API is not available right now; please try again.".into(),
@@ -764,6 +769,7 @@ async fn auth_callback(
     };
     if let Some(e) = q.error {
         tracing::info!(provider = %id, error = %e, description = ?q.error_description, "provider returned an error");
+        metrics::get().login(&id, "provider_error");
         return (
             jar,
             login_failed(
@@ -782,6 +788,7 @@ async fn auth_callback(
                 .is_some_and(|s| constant_eq(s, &pd.state))
     });
     let (Some(pending), Some(code)) = (valid, q.code) else {
+        metrics::get().login(&id, "expired");
         return (
             jar,
             login_failed(
@@ -803,6 +810,7 @@ async fn auth_callback(
             match st.0.account_of(&s).await {
                 Ok(Some(a)) if a.spec.blocked => {
                     tracing::info!(provider = %id, subject = %s.subject, "blocked account login denied");
+                    metrics::get().login(&id, "blocked");
                     st.0.audit
                         .record(audit::Audit::event(
                             &s,
@@ -847,14 +855,17 @@ async fn auth_callback(
                     if who.admin { "admin" } else { "" },
                 ))
                 .await;
+            metrics::get().login(&id, "success");
             (session::store(jar, cfg, &s), Redirect::to("/")).into_response()
         }
         Err(oidc::LoginError::Denied(m)) => {
             tracing::info!(provider = %id, reason = %m, "login denied");
+            metrics::get().login(&id, "denied");
             (jar, login_failed(&st, StatusCode::FORBIDDEN, &m)).into_response()
         }
         Err(oidc::LoginError::Provider(m)) => {
             tracing::warn!(provider = %id, error = %m, "login failed");
+            metrics::get().login(&id, "failed");
             (
                 jar,
                 login_failed(

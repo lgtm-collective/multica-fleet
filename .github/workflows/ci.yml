@@ -48,11 +48,13 @@ jobs:
       - run: |
           helm template fleet charts/multica-fleet -n agents-system -f charts/multica-fleet/ci-values.yaml \
             | grep -q 'FLEET_SYSTEM_NAMESPACE: "agents-system"'
-      # optional parts: metrics Service/ServiceMonitor/PrometheusRule, backup config and RBAC
+      # optional parts: metrics Service/ServiceMonitor/PrometheusRule, portal dashboard, backup config and RBAC
       - run: |
           helm template fleet charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml \
             --set controller.metrics.serviceMonitor.enabled=true \
             --set controller.metrics.prometheusRule.enabled=true \
+            --set portal.metrics.serviceMonitor.enabled=true \
+            --set portal.metrics.grafanaDashboard.enabled=true \
             --set 'backup.volumes={home}' \
             --set-string 'backup.pvcAnnotations.k8up\.io/backup=true' \
             --set 'backup.rbacRules[0].apiGroups={volsync.backube}' > /dev/null

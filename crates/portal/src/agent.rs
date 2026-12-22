@@ -183,6 +183,22 @@ pub fn human(bytes: &u64) -> String {
     unreachable!()
 }
 
+/// Awaits a fleet-agent request and records it in the portal metrics.
+async fn timed(
+    method: &str,
+    path: &str,
+    send: impl std::future::Future<Output = reqwest::Result<reqwest::Response>>,
+) -> reqwest::Result<reqwest::Response> {
+    let started = std::time::Instant::now();
+    let r = send.await;
+    let code = match &r {
+        Ok(r) => r.status().as_str().to_string(),
+        Err(e) => crate::metrics::transport_code(e).to_string(),
+    };
+    crate::metrics::get().agent_request(method, path, &code, started.elapsed());
+    r
+}
+
 impl Portal {
     /// Base URL + bearer token of a machine's fleet-agent.
     pub fn agent(&self, namespace: &str, machine: &str) -> (String, String) {
@@ -211,17 +227,20 @@ impl Portal {
         timeout: Duration,
     ) -> Result<T, String> {
         let (url, token) = self.agent(namespace, machine);
-        let r = self
-            .http
-            .get(format!("{url}{path}"))
-            .bearer_auth(token)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|e| {
-                tracing::warn!(machine, namespace, path, error = %e, "fleet-agent not reachable");
-                "machine not available".to_string()
-            })?;
+        let r = timed(
+            "GET",
+            path,
+            self.http
+                .get(format!("{url}{path}"))
+                .bearer_auth(token)
+                .timeout(timeout)
+                .send(),
+        )
+        .await
+        .map_err(|e| {
+            tracing::warn!(machine, namespace, path, error = %e, "fleet-agent not reachable");
+            "machine not available".to_string()
+        })?;
         let status = r.status();
         if !status.is_success() {
             let body: String = r
@@ -295,17 +314,20 @@ impl Portal {
         machine: &str,
     ) -> Result<serde_json::Value, String> {
         let (url, token) = self.agent(namespace, machine);
-        let r = self
-            .http
-            .get(format!("{url}/v1/usage"))
-            .bearer_auth(token)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|e| {
-                tracing::warn!(machine, namespace, error = %e, "fleet-agent /v1/usage not reachable");
-                "machine not available".to_string()
-            })?;
+        let r = timed(
+            "GET",
+            "/v1/usage",
+            self.http
+                .get(format!("{url}/v1/usage"))
+                .bearer_auth(token)
+                .timeout(Duration::from_secs(30))
+                .send(),
+        )
+        .await
+        .map_err(|e| {
+            tracing::warn!(machine, namespace, error = %e, "fleet-agent /v1/usage not reachable");
+            "machine not available".to_string()
+        })?;
         let status = r.status();
         let body: serde_json::Value = r.json().await.map_err(|e| {
             tracing::warn!(machine, namespace, %status, error = %e, "fleet-agent /v1/usage returned unreadable JSON");
@@ -342,12 +364,15 @@ impl Portal {
                 tracing::warn!(machine, namespace, cli, error = %e, "building fleet-agent login-file URL failed");
                 e.to_string()
             })?;
-        let r = self
-            .http
+        let r = timed(
+            "GET",
+            "/v1/login-file",
+            self.http
             .get(target)
             .bearer_auth(token)
             .timeout(Duration::from_secs(10))
-            .send()
+            .send(),
+        )
             .await
             .map_err(|e| {
                 tracing::warn!(machine, namespace, cli, error = %e, "fleet-agent /v1/login-file not reachable");
@@ -418,13 +443,16 @@ impl Portal {
         timeout: Duration,
     ) -> Result<T, String> {
         let (url, token) = self.agent(namespace, machine);
-        let r = self
-            .http
+        let r = timed(
+            "POST",
+            path,
+            self.http
             .post(format!("{url}{path}"))
             .bearer_auth(token)
             .timeout(timeout)
             .json(body)
-            .send()
+            .send(),
+        )
             .await
             .map_err(|e| {
                 tracing::warn!(machine, namespace, path, timeout = ?timeout, error = %e, "fleet-agent POST not reachable");
@@ -465,13 +493,16 @@ impl Portal {
                 tracing::warn!(machine, namespace, path, error = %e, "building fleet-agent upload URL failed");
                 e.to_string()
             })?;
-        let r = self
-            .http
+        let r = timed(
+            "PUT",
+            "/v1/files",
+            self.http
             .put(target)
             .bearer_auth(token)
             .timeout(Duration::from_secs(15))
             .body(body)
-            .send()
+            .send(),
+        )
             .await
             .map_err(|e| {
                 tracing::warn!(machine, namespace, path, error = %e, "fleet-agent /v1/files not reachable");
