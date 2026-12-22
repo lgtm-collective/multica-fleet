@@ -117,11 +117,16 @@ pub fn store(jar: PrivateCookieJar, cfg: &CookieConfig, s: &Session) -> PrivateC
     )
 }
 
-/// The removal cookie needs the same `Secure` attribute: browsers ignore a `__Host-` Set-Cookie
-/// without it, which would leave the session in place after logout.
 pub fn clear(jar: PrivateCookieJar, cfg: &CookieConfig) -> PrivateCookieJar {
+    remove(jar, cfg, cfg.name())
+}
+
+/// Removes one of the portal's cookies. The removal needs the same `Secure` attribute as the
+/// cookie: browsers ignore a `__Host-` Set-Cookie without it, which would leave e.g. the session
+/// in place after logout.
+pub fn remove(jar: PrivateCookieJar, cfg: &CookieConfig, name: &'static str) -> PrivateCookieJar {
     jar.remove(
-        Cookie::build(cfg.name())
+        Cookie::build(name)
             .path("/")
             .secure(cfg.secure)
             .http_only(true)

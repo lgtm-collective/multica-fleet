@@ -202,7 +202,7 @@ async fn callback(
     let pending: Option<Pending> = jar
         .get(pending_cookie(cfg))
         .and_then(|c| serde_json::from_str(c.value()).ok());
-    let jar = jar.remove(Cookie::build(pending_cookie(cfg)).path("/"));
+    let jar = session::remove(jar, cfg, pending_cookie(cfg));
     let r = finish(&st, user, q, pending).await?;
     Ok((jar, r).into_response())
 }

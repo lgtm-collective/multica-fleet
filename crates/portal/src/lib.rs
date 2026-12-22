@@ -758,7 +758,7 @@ async fn auth_callback(
     let pending: Option<oidc::Pending> = jar
         .get(pending_cookie_name(cfg))
         .and_then(|c| serde_json::from_str(c.value()).ok());
-    let jar = jar.remove(Cookie::build(pending_cookie_name(cfg)).path("/"));
+    let jar = session::remove(jar, cfg, pending_cookie_name(cfg));
     let Some(p) = st.0.providers.iter().find(|p| p.id == id) else {
         return (StatusCode::NOT_FOUND, "unknown provider").into_response();
     };
@@ -811,7 +811,7 @@ async fn auth_callback(
                             a.spec.blocked_reason.clone().unwrap_or_default(),
                         ))
                         .await;
-                    let jar = jar.remove(Cookie::build(cfg.name()).path("/"));
+                    let jar = session::clear(jar, cfg);
                     return (
                         jar,
                         login_failed(
