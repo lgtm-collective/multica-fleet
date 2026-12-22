@@ -33,7 +33,7 @@ What the code does today and what is still open. History lives in the git log an
 | Point | What it would take |
 |---|---|
 | **Codex plan limits** | Codex subscriptions currently show no usage source; add a collector to `plan-limits`, credential lookup in portal/`fleet-agent`, and a Codex section on the Usage page |
-| **Cold-resume guard beyond Claude** | Rootfs guard shims exist for every CLI, but cache lifetime/model-switch decline logic is implemented only for Claude Code; other CLIs pass through their guard |
+| **Cold-resume guard for Codex/OMP** | Rootfs guard shims exist for every CLI; the cache lifetime/model-switch decline logic covers Claude Code and Pi (`--session` transcript, `PI_CACHE_RETENTION`), Codex and Oh My Pi still pass through their guard |
 | **Controller leader election** | Controller runs one replica with `Recreate`; a `Lease` would allow two replicas through node drains |
 | **OIDC chart helper** | OIDC providers are plain entries in chart values; no CRD integration for identity-provider clients |
 | **Cluster-side installation** | Storage classes, registry mirror, NetworkPolicies and identity-provider setup live in the cluster repository, applied by hand |

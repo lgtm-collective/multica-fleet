@@ -305,7 +305,12 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
   unknown, so only the daemon's own `--session`/`--session-dir` arguments name the session in the
   local fallback — another task's session of the same agent is never exported into this issue.
 - **Task start**: same machine + same agent + same CLI keeps native resume (the cold-resume guard
-  handles it). Otherwise:
+  handles it: for Claude Code and Pi, `fleet-agent cold-resume` declines a resume of ≥
+  `COLD_RESUME_MIN_TOKENS` (150000) whose prompt cache expired — Claude 1 h or 5 min, Pi 5 min or
+  1 h with `PI_CACHE_RETENTION=long`, `COLD_RESUME_IDLE_MINUTES` overrides — or whose `--model`
+  differs, with the CLI's own refusal (`No conversation found …` / `Stored session working
+  directory does not exist …`) so the daemon retries fresh, and passes that fresh run the stored
+  hand-off as `--append-system-prompt-file` / `--append-system-prompt`). Otherwise:
   - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤
     `HANDOFF_DIRECT_MAX_TOKENS` — agent field, then `FLEET_HANDOFF_DIRECT_MAX_TOKENS`, else
     150000 — bundle present): `omni import` + `omni resume <imported> --in <cli>
