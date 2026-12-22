@@ -1,0 +1,6 @@
+#!/bin/sh
+# MULTICA_CLAUDE_PATH target: applies the env profiles of the task's agent (MULTICA_AGENT_ID → agents.map; agent-env-profile),
+# then execs ENV_PROFILE_NEXT_CLAUDE (the cold-resume guard, the sandbox shim or the real claude).
+# Probes without an agent also go through the shim: agent-env-profile adds the subscription keys
+# of this account (for model discovery) to the sandbox environment.
+exec /usr/local/bin/agent-env-profile claude "$@"

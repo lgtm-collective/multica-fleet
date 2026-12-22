@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}{{ row.display_name }} · {{ crate::app_name() }}{% endblock %}
+{% block page %}machines{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <div class="crumbs"><a href="/">Machines</a> / {{ row.name }}</div>
+    <h1>{{ row.display_name }} <span class="phase phase-{{ row.phase }}">{{ row.phase }}</span></h1>
+    <p class="subtitle"><code>{{ row.name }}</code> · profile <a href="/profiles">{{ row.profile }}</a>{% if !row.node.is_empty() %} · node <code>{{ row.node }}</code>{% endif %}</p>
+  </div>
+  <div class="actions">
+    {% if shell %}<a class="button secondary" href="/machines/{{ row.name }}/terminal?mode=shell" title="A shell as agent. Sessions close after inactivity and are recorded in the audit log.">Open shell</a>{% endif %}
+    <a class="button secondary" href="/machines/{{ row.name }}/edit">Edit</a>
+    {% if row.phase == "Deleting" %}
+    <form method="post" action="/machines/{{ row.name }}/restore" data-confirm="Cancel the deletion and bring {{ row.name }} back? Its volume and settings are kept."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">Cancel deletion</button></form>
+    {% else %}
+    <form method="post" action="/machines/{{ row.name }}/{% if row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">{% if row.paused %}Resume{% else %}Pause{% endif %}</button></form>
+    {% if !row.paused %}<form method="post" action="/machines/{{ row.name }}/restart" data-confirm="Restart {{ row.name }}? Running tasks get the drain grace period, then the machine starts again."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">Restart</button></form>{% endif %}
+    <a class="button secondary danger" href="/machines/{{ row.name }}/delete">Delete</a>
+    {% endif %}
+  </div>
+</div>
+{% if let Some(n) = notice %}<div class="alert alert-ok" role="status"><p>{{ n }}</p></div>{% endif %}
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+{% if let Some(p) = row.problem %}<div class="alert alert-error" role="alert"><p>{{ p }}</p></div>{% endif %}
+{% if !row.pending.is_empty() %}<div class="alert alert-info" role="status"><p>Pending changes ({{ row.pending.join(", ") }}) are applied as soon as no task runs.</p></div>{% endif %}
+
+<nav class="tabs" data-tabs role="tablist">
+  <button type="button" role="tab" data-tab="overview">Overview</button>
+  <button type="button" role="tab" data-tab="workspaces">Workspaces</button>
+  <button type="button" role="tab" data-tab="storage">Storage &amp; files</button>
+  <button type="button" role="tab" data-tab="logs">Logs</button>
+</nav>
+
+<div data-tab-panel="overview">
+<section class="usage-charts" aria-label="Usage" hx-get="/machines/{{ row.name }}/stats" hx-trigger="load, every 5s" hx-swap="innerHTML" data-poll><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading usage…</p></section>
+<section class="card">
+  <div class="card-header"><h2>Machine</h2></div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>Daemon</dt><dd>{% match status %}{% when Ok with (s) %}{% if s.daemon_reachable %}<span class="state state-ok">online</span>{% else %}<span class="state state-failed">not reachable</span>{% endif %}{% when Err with (_e) %}<span class="state state-idle">{% if online %}unknown{% else %}stopped{% endif %}</span>{% endmatch %}</dd>
+      <dt>Tasks running</dt><dd>{% match status %}{% when Ok with (s) %}{% if let Some(n) = s.active_task_count %}{{ n }}{% else %}–{% endif %}{% when Err with (_e) %}–{% endmatch %}</dd>
+      <dt>CPU · memory</dt><dd>{{ row.resources }}</dd>
+      {% if let Some(p) = profile %}<dt>Profile</dt><dd><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}<small class="cell-sub">{{ p.summary }}</small></dd>{% else %}<dt>Profile</dt><dd class="error">{{ row.profile }} (missing)</dd>{% endif %}
+      <dt>Image</dt><dd>{% if image.is_empty() %}–{% else %}<code class="wrap">{{ image }}</code>{% endif %}</dd>
+      <dt>Node</dt><dd>{% if row.node.is_empty() %}–{% else %}<code>{{ row.node }}</code>{% endif %}</dd>
+    </dl>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-header"><div><h2>Running now</h2><p class="hint">Agent CLIs on this machine, refreshed every 5 seconds. Follow a run in detail on the <a href="/agents">Agents</a> page.</p></div></div>
+  <div class="card-body" hx-get="/machines/{{ row.name }}/running" hx-trigger="load, every 5s" hx-swap="innerHTML" data-poll><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
+</section>
+</div>
+
+<div data-tab-panel="workspaces">
+  <section class="card">
+    <div class="card-header"><div><h2>Workspaces</h2><p class="hint">Data of the Multica workspaces on this machine: one directory per workspace, one directory per task inside. Deleting frees space on this machine only — the workspace, its issues and agents stay in Multica. Directories in use are never deleted.</p></div></div>
+    {# scanned when the tab is first shown: it can take seconds #}
+    <div hx-get="/machines/{{ row.name }}/workspaces" hx-trigger="intersect once" hx-swap="innerHTML"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Scanning…</p></div></div>
+  </section>
+</div>
+
+<div data-tab-panel="storage">
+  <section class="card">
+    <div class="card-header"><h2>Disk</h2></div>
+    {% match disk %}
+    {% when Ok with (d) %}
+    <div class="card-body stack">
+    {% for v in d %}
+      <div class="disk"><div class="disk-head"><code>{{ v.path }}</code><span>{{ crate::agent::human(v.used_bytes) }} of {{ crate::agent::human(v.size_bytes) }}</span></div>
+        <progress class="meter{% if v.percent() >= 90 %} meter-full{% else %}{% if v.percent() >= 75 %} meter-high{% endif %}{% endif %}" value="{{ v.percent() }}" max="100"></progress>
+        <small class="hint">{{ crate::agent::human(v.avail_bytes) }} free · {{ v.percent() }}% used</small></div>
+    {% endfor %}
+    </div>
+    {% when Err with (e) %}<div class="card-body"><p class="hint">{{ e }}</p></div>
+    {% endmatch %}
+  </section>
+  {% if !backups.is_empty() %}
+  <section class="card">
+    <div class="card-header"><div><h2>Backups</h2><p class="hint">Scheduled by the installation's backup tool. Restoring an existing volume is an admin task.</p></div></div>
+    <div class="card-body">
+      <div class="table-wrap"><table class="machines"><thead><tr><th>Volume</th><th>Last backup</th><th>Result</th><th>Next</th><th>Restored from</th></tr></thead><tbody>
+      {% for b in backups %}
+        <tr><td><code>{{ b.volume }}</code></td>
+          <td>{% if let Some(t) = b.last_sync_time %}<time datetime="{{ t }}">{{ t }}</time>{% if let Some(d) = b.last_sync_duration %} <small class="hint">({{ d }})</small>{% endif %}{% else %}<span class="hint">none yet</span>{% endif %}</td>
+          <td>{% if let Some(r) = b.result %}<span class="state {% if r == "Successful" %}state-ok{% else %}state-failed{% endif %}">{{ r }}</span>{% else %}–{% endif %}</td>
+          <td>{% if let Some(t) = b.next_sync_time %}<time datetime="{{ t }}">{{ t }}</time>{% else %}–{% endif %}</td>
+          <td>{% if let Some(m) = b.restored_from %}<code>{{ m }}</code>{% else %}–{% endif %}</td></tr>
+      {% endfor %}
+      </tbody></table></div>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <div class="card-header"><div><h2>Free space</h2><p class="hint">Runs on the machine and can take a minute. Running containers and Nix store paths in use are kept.{% if !online %} Needs the machine running.{% endif %}</p></div></div>
+    <div class="card-body tool-grid">
+      <form method="post" action="/machines/{{ row.name }}/maintenance#storage" class="tool" data-confirm="Run Docker prune on this machine?">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="action" value="docker-prune">
+        <div class="tool-head"><h3>Docker</h3><p class="hint">Stopped containers, unused networks, dangling images and build cache.</p></div>
+        <div class="field"><label for="prune-hours">Only objects older than</label>
+          <span class="with-unit"><input id="prune-hours" type="number" name="older_than" min="0" value="72"><span>hours</span></span>
+          <small class="hint">0 = everything unused</small></div>
+        <div class="check-list">
+          <label class="check"><input type="checkbox" name="all_images" value="1"> Also unused images (not only dangling)</label>
+          <label class="check"><input type="checkbox" name="volumes" value="1"> Also unused volumes</label>
+        </div>
+        <div class="tool-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Run Docker prune</button></div>
+      </form>
+      <form method="post" action="/machines/{{ row.name }}/maintenance#storage" class="tool" data-confirm="Run Nix garbage collection on this machine?">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="action" value="nix-gc">
+        <div class="tool-head"><h3>Nix</h3><p class="hint">Old profile generations and store paths nothing refers to.</p></div>
+        <div class="field"><label for="gc-days">Delete generations older than</label>
+          <span class="with-unit"><input id="gc-days" type="number" name="older_than" min="0" value="14"><span>days</span></span>
+          <small class="hint">0 = all old generations</small></div>
+        <div class="tool-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Run garbage collection</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><div><h2>Upload a file</h2><p class="hint">Into the home of <code>agent</code>. At most 1 MiB; readable only by <code>agent</code>.</p></div></div>
+    <div class="card-body">
+      <form method="post" action="/machines/{{ row.name }}/files#storage" enctype="multipart/form-data" class="stack">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <div class="form-grid">
+          <label>File <input type="file" name="file" required></label>
+          <label>Path below home <small>empty = file name</small><input name="path"></label>
+        </div>
+        <div class="form-actions"><button type="submit">Upload</button></div>
+      </form>
+    </div>
+  </section>
+</div>
+
+<div data-tab-panel="logs">
+  <section class="card">
+    <div class="card-header"><div><h2>Machine log</h2><p class="hint">Container log of this machine's pod: entrypoint, fleet-agent and the Multica daemon. Useful when a machine fails to start or a task cannot reach a service.</p></div></div>
+    <div id="machine-log" hx-get="/machines/{{ row.name }}/logs" hx-trigger="intersect once" hx-swap="innerHTML"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading log…</p></div></div>
+  </section>
+</div>
+{% endblock %}

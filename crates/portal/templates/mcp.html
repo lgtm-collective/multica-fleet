@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}MCP servers · {{ crate::app_name() }}{% endblock %}
+{% block page %}mcp{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% import "_kv.html" as kv %}
+
+{% macro server_form(s, editing, csrf) %}
+<form method="post" action="/mcp" class="modal-card">
+  <header class="modal-head">
+    <h2>{% if editing %}Edit MCP server <code>{{ s.name }}</code>{% else %}Add MCP server{% endif %}</h2>
+    <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+  </header>
+  <div class="modal-body stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if editing %}<input type="hidden" name="editing" value="1"><input type="hidden" name="name" value="{{ s.name }}">{% else %}
+    <label>Server name <small>letters, numbers, hyphens and underscores; offered in agent profiles as <code>user-&lt;name&gt;</code></small>
+      <input name="name" value="{{ s.name }}" required maxlength="58" pattern="[A-Za-z0-9_\-]+"></label>{% endif %}
+    <p class="hint">Transport: streamable HTTP (a remote endpoint).</p>
+    <label>Server URL <input type="url" name="url" value="{{ s.url }}" placeholder="https://mcp.example.com/mcp" required></label>
+    {% call kv::kv_editor("headers", s.headers_text, "HTTP headers", "sent with every request; one Name=value per line; may use ${VAR} from the agent's profiles") %}{% endcall %}
+  </div>
+  <footer class="modal-foot">
+    <button type="button" class="secondary" data-close-dialog>Cancel</button>
+    <button type="submit">{% if editing %}Save{% else %}Add{% endif %}</button>
+  </footer>
+</form>
+{% endmacro %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>MCP servers</h1>
+    <p>Your own streamable-HTTP MCP servers. Pick them in an <a href="/agent-profiles">agent profile</a> (they are named <code>user-…</code>); only you can use them.
+    Below, the servers the admins configured for the whole fleet.</p>
+  </div>
+  <div class="actions"><button type="button" data-open-dialog="mcp-new">+ Add server</button></div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+
+<section class="card">
+  <div class="card-header"><h2>Your servers</h2><span class="count">{{ servers.len() }}</span></div>
+  {% if servers.is_empty() %}
+  <div class="empty-state"><h3>No MCP servers yet</h3><p>Add a remote MCP endpoint and, if it needs them, headers such as an <code>Authorization</code> token.</p></div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>URL</th><th>Headers</th><th></th></tr></thead>
+    <tbody>
+    {% for s in servers %}
+      <tr>
+        <td><strong>{{ s.full }}</strong></td>
+        <td><code>{{ s.url }}</code></td>
+        <td>{% for h in s.header_names %}<span class="tag">{{ h }}</span> {% else %}<span class="hint">none</span>{% endfor %}</td>
+        <td class="actions end">
+          <button type="button" class="secondary" data-open-dialog="mcp-edit-{{ s.name }}">Edit</button>
+          <form method="post" action="/mcp/{{ s.name }}/delete" data-confirm="Delete MCP server {{ s.full }}?"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+          <dialog id="mcp-edit-{{ s.name }}" class="modal">{% call server_form(s, true, user.csrf) %}{% endcall %}</dialog>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header"><h2>Fleet MCP servers</h2><span class="count">{{ system.len() }}</span></div>
+  <div class="card-body"><p class="hint">Configured by the admins (read-only).{% if user.admin %} As an admin you see all of them; {% else %} Only the ones available to you are shown. {% endif %}Pick them in an agent profile.</p></div>
+  {% if system.is_empty() %}
+  <div class="empty-state"><h3>None available</h3></div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Type</th><th>Description</th><th>Groups</th><th>Available to you</th></tr></thead>
+    <tbody>
+    {% for s in system %}
+      <tr>
+        <td><strong>{{ s.name }}</strong></td>
+        <td><span class="tag">{{ s.kind }}</span></td>
+        <td>{{ s.description }}</td>
+        <td>{% for g in s.groups %}<span class="tag">{{ g }}</span> {% else %}<span class="hint">everyone</span>{% endfor %}</td>
+        <td>{% if s.available %}<span class="badge ok">yes</span>{% else %}{% match s.valid %}{% when Err with (e) %}<span class="badge bad" title="{{ e }}">invalid</span>{% when Ok with (_v) %}<span class="badge idle">no</span>{% endmatch %}{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+<dialog id="mcp-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% call server_form(form, false, user.csrf) %}{% endcall %}</dialog>
+{% if error.is_some() && editing %}<dialog id="mcp-retry" class="modal" data-open-on-load>{% call server_form(form, true, user.csrf) %}{% endcall %}</dialog>{% endif %}
+{% endblock %}

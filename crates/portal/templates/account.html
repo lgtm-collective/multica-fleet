@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Account · {{ crate::app_name() }}{% endblock %}
+{% block page %}account{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Account</h1>
+    <p>Your login is linked to one Multica user through a personal access key. Machines use the key to register with Multica.</p>
+  </div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+{% if saved %}<div class="alert alert-ok" role="status"><p>Your Multica key is saved. Running machines pick it up with their next update.</p></div>{% endif %}
+
+<section class="card profile-card">
+  <div class="profile-hero">
+    <span class="avatar" aria-hidden="true">{{ user.name.chars().next().unwrap_or('?') }}</span>
+    <div class="who"><strong>{{ user.name }}</strong><small class="hint">{{ user.email }}</small></div>
+    <span class="badge ok">Multica linked</span>
+  </div>
+  <div class="facts">
+    <div class="fact"><div class="label">Account</div><div class="value"><code>{{ account_name }}</code></div></div>
+    <div class="fact"><div class="label">Namespace</div><div class="value"><code>fleet-{{ account_name }}</code></div></div>
+    <div class="fact"><div class="label">Multica user</div><div class="value"><code>{{ multica_user }}</code></div></div>
+  </div>
+  <details class="profile-section"{% if error.is_some() %} open{% endif %}>
+    <summary><span>Replace Multica key<small class="hint">A new key of the same Multica user, e.g. after revoking the old one.</small></span></summary>
+    {% if sso %}
+    <div class="stack">
+      <p class="hint">Create a new key through the Multica login (SSO); a key created this way before is revoked.</p>
+      <div class="form-actions"><a class="button secondary" href="/account/sso">Renew key via SSO</a></div>
+    </div>
+    {% endif %}
+    <form method="post" action="/account/key" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Personal access key
+        <input type="password" name="key" required autocomplete="off" spellcheck="false" minlength="8" maxlength="512">
+      </label>
+      <div class="form-actions"><button type="submit">Save key</button></div>
+    </form>
+  </details>
+</section>
+
+<section class="card" id="retention">
+  <div class="card-header"><h2>Task data cleanup</h2><small class="hint">how long the machines keep task data before the Multica daemon deletes it</small></div>
+  {% if retention_saved %}<div class="alert alert-ok" role="status"><p>Saved. Running machines use the new values with their next update.</p></div>{% endif %}
+  {% if let Some(e) = retention_error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+  <form method="post" action="/account/retention" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    {% for f in retention %}
+    <label><span>{{ f.label }} <small class="hint">{{ f.hint }}; at most {{ f.max }} (installation limit, also the default) · in use: <strong>{{ f.effective }}</strong></small></span>
+      <input name="{{ f.key }}" value="{{ f.value }}" placeholder="{{ f.max }}" pattern="\s*([0-9]+[smhdw])+\s*" title="a duration like 7d, 12h or 30m, at most {{ f.max }}" autocomplete="off" spellcheck="false">
+    </label>
+    {% endfor %}
+    <p class="hint">Durations like <code>7d</code>, <code>12h</code> or <code>30m</code>; leave empty for the installation value. You can only shorten them; when the admins lower a limit later, the lower value applies.</p>
+    <div class="form-actions"><button type="submit">Save</button></div>
+  </form>
+</section>
+{% endblock %}

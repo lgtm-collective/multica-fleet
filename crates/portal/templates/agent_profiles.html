@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Agent profiles · {{ crate::app_name() }}{% endblock %}
+{% block page %}agent-profiles{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% import "_kv.html" as kv %}
+
+{% macro profile_form(p, editing, mcp, skillsets, csrf) %}
+<form method="post" action="/agent-profiles" class="modal-card">
+  <header class="modal-head">
+    <h2>{% if editing %}Edit profile <code>{{ p.name }}</code>{% else %}New agent profile{% endif %}</h2>
+    <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+  </header>
+  <div class="modal-body stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if editing %}<input type="hidden" name="editing" value="1"><input type="hidden" name="name" value="{{ p.name }}">{% endif %}
+    <div class="form-grid">
+      {% if !editing %}<label>Name <small>lowercase, digits, -</small><input name="name" value="{{ p.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?" ></label>{% endif %}
+      <label{% if editing %} class="full"{% endif %}>Description <input name="description" value="{{ p.description }}" maxlength="200"></label>
+    </div>
+    {% call kv::kv_editor("vars", p.vars_text, "Variables", "tokens, API keys, settings") %}{% endcall %}
+    <fieldset>
+      <legend>MCP servers <small class="hint">defined by the admins for your groups, and <a href="/mcp">your own</a> (<code>user-…</code>)</small></legend>
+      {% if mcp.is_empty() %}<p class="hint">No MCP servers are available to you.</p>{% endif %}
+      <div class="choice-list">
+      {% for m in mcp %}
+        <label class="choice">
+          <input type="checkbox" name="mcp:{{ m.name }}"{% if p.has_mcp(m.name.as_str()) %} checked{% endif %}>
+          <span class="choice-body"><strong>{{ m.name }}</strong> <span class="tag">{{ m.kind }}</span>{% if !m.description.is_empty() %} <span class="hint">{{ m.description }}</span>{% endif %}
+            {% if !m.needs.is_empty() %}<small class="cell-sub">needs {% for n in m.needs %}<code>{{ n }}</code> {% endfor %}from this or another profile of the agent</small>{% endif %}</span>
+        </label>
+      {% endfor %}
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Skill sets <small class="hint">markdown skills its agents can use: your own as <code>user-&lt;name&gt;</code> (<a href="/skills">manage</a>) and the admins' shared sets for your groups (read-only)</small></legend>
+      {% if skillsets.is_empty() %}<p class="hint">No skill sets available to you yet.</p>{% endif %}
+      <div class="choice-list">
+      {% for k in skillsets %}
+        <label class="choice">
+          <input type="checkbox" name="skillset:{{ k }}"{% if p.has_skillset(k.as_str()) %} checked{% endif %}>
+          <span class="choice-body"><strong>{{ k }}</strong></span>
+        </label>
+      {% endfor %}
+      </div>
+    </fieldset>
+  </div>
+  <footer class="modal-foot">
+    <button type="button" class="secondary" data-close-dialog>Cancel</button>
+    <button type="submit">{% if editing %}Save profile{% else %}Create profile{% endif %}</button>
+  </footer>
+</form>
+{% endmacro %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Agent profiles</h1>
+    <p>Named sets of environment variables (tokens, API keys, settings), MCP servers and skill sets. Give an agent one or several of them on the
+    <a href="/agents">Agents</a> page; they are applied to its tasks on every machine. Changes reach running machines within about a minute.</p>
+  </div>
+  <div class="actions"><button type="button" data-open-dialog="profile-new">+ New profile</button></div>
+</div>
+{% if let Some(n) = notice %}<div class="alert alert-ok" role="status"><p>{{ n }}</p></div>{% endif %}
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+
+<section class="card">
+  <div class="card-header"><h2>Your profiles</h2><span class="count">{{ profiles.len() }}</span><small class="hint">agents pick them as <code>user-&lt;name&gt;</code></small></div>
+  {% if profiles.is_empty() %}
+  <div class="empty-state"><h3>No agent profiles yet</h3><p>Create one for the variables your agents need. CLI logins live on <a href="/subscriptions">Subscriptions</a>.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for p in profiles %}
+    <li class="item">
+      <div class="item-main">
+        <div class="item-title"><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}</div>
+        <div class="item-meta">
+          <span class="tag tag-var">{% match p.var_names.len() %}{% when 0 %}no variables{% when 1 %}1 variable{% when n %}{{ n }} variables{% endmatch %}</span>
+          {% for m in p.mcp %}<span class="tag tag-mcp" title="MCP server">⚡ {{ m }}</span>{% endfor %}
+          {% for k in p.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}
+        </div>
+        {% if !p.mcp_gone.is_empty() %}<small class="cell-sub error">No longer available to you (skipped): {{ p.mcp_gone.join(", ") }}</small>{% endif %}
+        {% if !p.skillsets_gone.is_empty() %}<small class="cell-sub error">Skill sets no longer available to you (skipped): {{ p.skillsets_gone.join(", ") }}</small>{% endif %}
+        {% if !p.mcp_needs.is_empty() %}<small class="cell-sub warn">Its MCP servers need {{ p.mcp_needs.join(", ") }}: set them here or in another profile of the same agent.</small>{% endif %}
+      </div>
+      <div class="actions end">
+        <button type="button" class="secondary" data-open-dialog="profile-edit-{{ p.name }}">Edit</button>
+        <form method="post" action="/agent-profiles/{{ p.name }}/delete" data-confirm="Delete agent profile {{ p.name }}?"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+      </div>
+      <dialog id="profile-edit-{{ p.name }}" class="modal">{% call profile_form(p, true, mcp, skillsets, user.csrf) %}{% endcall %}</dialog>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header"><h2>Shared agent profiles</h2><span class="count">{{ shared.len() }}</span><small class="hint">defined by the admins for your groups, read-only; pick them on the <a href="/agents">Agents</a> page</small></div>
+  {% if shared.is_empty() %}
+  <div class="empty-state"><p>No shared agent profiles for your groups.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for p in shared %}
+    <li class="item">
+      <div class="item-main">
+        <div class="item-title"><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}</div>
+        <div class="item-meta">
+          {% for (k, v) in p.vars %}<span class="tag tag-var" title="{{ v }}"><code>{{ k }}</code></span>{% endfor %}
+          {% for (k, from) in p.secret_vars %}<span class="tag tag-var" title="from {{ from }}, hidden"><code>{{ k }}</code> 🔒</span>{% endfor %}
+          {% for m in p.mcp %}<span class="tag tag-mcp" title="MCP server">⚡ {{ m }}</span>{% endfor %}
+          {% for k in p.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}
+        </div>
+        {% if user.admin %}<small class="cell-sub">groups: {% if p.groups.is_empty() %}everyone{% else %}{{ p.groups.join(", ") }}{% endif %}</small>{% endif %}
+        {% if let Err(e) = p.valid %}<small class="cell-sub error">Invalid: {{ e }}</small>{% else %}{% if !p.available %}<small class="cell-sub warn">Not available to your groups</small>{% endif %}{% endif %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<dialog id="profile-new" class="modal"{% if error.is_some() && !editing && !form.name.is_empty() %} data-open-on-load{% endif %}>{% call profile_form(form, false, mcp, skillsets, user.csrf) %}{% endcall %}</dialog>
+{% if error.is_some() && editing %}<dialog id="profile-retry" class="modal" data-open-on-load>{% call profile_form(form, true, mcp, skillsets, user.csrf) %}{% endcall %}</dialog>{% endif %}
+{% endblock %}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# MULTICA_CODEX_PATH target: cold-resume guard for codex (fleet-agent cold-resume).
+if [ -n "${COLD_RESUME_NEXT_CODEX:-}" ]; then
+  export COLD_RESUME_NEXT="${COLD_RESUME_NEXT_CODEX}"
+fi
+export COLD_RESUME_CLI=codex
+exec /usr/local/bin/fleet-agent cold-resume "$@"

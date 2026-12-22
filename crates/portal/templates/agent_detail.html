@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}{{ agent.name }} · {{ crate::app_name() }}{% endblock %}
+{% block page %}agents{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <div class="crumbs"><a href="/agents?ws={{ ws }}">Agents</a> / {{ agent.name }}</div>
+    <h1>{{ agent.name }} <span class="state state-{{ agent.activity.state }}">{{ agent.activity.state }}</span></h1>
+    <p class="subtitle">{{ crate::subscriptions::harness_label(agent.provider) }}{% if !agent.machine.is_empty() %} · on <a href="/machines/{{ agent.machine }}">{{ agent.machine }}</a>{% endif %}{% if !agent.runtime.is_empty() %} · runtime {{ agent.runtime }}{% endif %}</p>
+  </div>
+  <div class="actions">
+    <a class="button secondary" href="/agents?ws={{ ws }}">Back to agents</a>
+  </div>
+</div>
+
+<nav class="tabs" data-tabs role="tablist">
+  <button type="button" role="tab" data-tab="overview">Overview</button>
+  <button type="button" role="tab" data-tab="activity">Activity</button>
+  <button type="button" role="tab" data-tab="env">Environment variables <span class="count">{{ env.len() }}</span></button>
+  <button type="button" role="tab" data-tab="mcp">MCP servers <span class="count">{{ mcp.len() }}</span></button>
+  <button type="button" role="tab" data-tab="skills">Skills <span class="count">{{ skills.len() }}</span></button>
+</nav>
+
+<div data-tab-panel="overview">
+<section class="card">
+  <div class="card-header"><h2>Agent</h2></div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>CLI</dt><dd>{{ crate::subscriptions::harness_label(agent.provider) }} <span class="hint">runtime <code>{{ agent.runtime_id }}</code>{% if !agent.runtime.is_empty() %} · {{ agent.runtime }}{% endif %}</span></dd>
+      <dt>Machine</dt><dd>{% if agent.machine.is_empty() %}–{% else %}<a href="/machines/{{ agent.machine }}">{{ agent.machine }}</a>{% endif %}</dd>
+      <dt>Model</dt><dd>{% if agent.model.is_empty() %}<span class="hint">Default of the CLI</span>{% else %}<code>{{ agent.model }}</code>{% endif %}</dd>
+      <dt>Thinking / effort</dt><dd>{% if agent.thinking_level.is_empty() %}<span class="hint">CLI default</span>{% else %}<code>{{ agent.thinking_level }}</code>{% endif %}</dd>
+      <dt>Subscription</dt><dd>{% if agent.subscription.is_empty() %}<span class="hint">None — uses the machine's own login of this CLI</span>{% else if agent.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ agent.subscription_display() }} (missing)</span>{% else %}<span class="tag tag-sub">★ {{ agent.subscription_display() }}</span>{% endif %}</dd>
+      <dt>Shared provider</dt><dd>{% if agent.shared.is_empty() %}<span class="hint">None</span>{% else if agent.shared_missing %}<span class="tag tag-missing" title="shared provider is not available">⚡ {{ agent.shared }} (unavailable)</span>{% else %}<span class="tag tag-shared">⚡ {{ agent.shared }}</span>{% endif %}</dd>
+      <dt>Agent profiles</dt><dd>{% if agent.profiles.is_empty() %}<span class="hint">None</span>{% else %}{% for p in agent.profiles %}{% if agent.missing(p) %}<span class="tag tag-missing" title="profile no longer exists">{{ p }}?</span>{% else %}<a class="tag tag-profile" href="/agent-profiles">{{ p }}</a>{% endif %} {% endfor %}{% endif %}</dd>
+      <dt>Shared with</dt><dd>{% if agent.group.is_empty() %}<span class="hint">private (only you)</span>{% else %}<code>{{ agent.group }}</code>{% if agent.group_missing %} <span class="badge bad">not available — private</span>{% endif %}{% endif %}</dd>
+      <dt>Direct handoff threshold</dt><dd>{% if agent.handoff_direct_max_tokens.is_empty() %}<span class="hint">installation default</span>{% else %}<code>{{ agent.handoff_direct_max_tokens }}</code> tokens{% endif %}</dd>
+      <dt>Auto-compact threshold</dt><dd>{% if agent.auto_compact_threshold.is_empty() %}<span class="hint">CLI default (auto-compact is always on)</span>{% else %}<code>{{ agent.auto_compact_threshold }}</code>{% endif %}</dd>
+      <dt>Activity</dt><dd>{{ agent.activity.what }}{% if !agent.activity.when.is_empty() %} <span class="hint">· {{ agent.activity.when }}</span>{% endif %}</dd>
+    </dl>
+  </div>
+</section>
+<section class="card">
+  <div class="card-header"><div><h2>Task configuration</h2><p class="hint">What this agent's tasks receive, resolved from its subscription, shared provider and agent profiles. Open the tabs for the full lists; ongoing tasks pick up changes from the mounted profiles Secret within about a minute.</p></div></div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>Environment variables</dt><dd>{{ env.len() }}</dd>
+      <dt>MCP servers</dt><dd>{{ mcp.len() }}</dd>
+      <dt>Skill sets</dt><dd>{{ skills.len() }}</dd>
+    </dl>
+  </div>
+</section>
+</div>
+
+<div data-tab-panel="activity" data-live="/agents/{{ agent.id }}/stream?ws={{ ws }}">
+<section class="card">
+  <div class="card-header"><div><h2>Activity</h2><p class="hint">Live, read-only stream of this agent's runs, one sub-tab per active run: text, thinking, tool calls, tool results and errors as the daemon reports them to Multica. The stream starts while this tab is open and closes when you leave it.</p></div></div>
+  <div class="tabs live-runs" data-live-runs role="tablist" aria-label="Runs of this agent" hidden></div>
+  <p class="hint live-none" data-live-empty>Connecting…</p>
+  <div data-live-panes></div>
+  <template data-live-pane>
+    <div class="live-pane" role="tabpanel">
+      <div class="live-head activity-head" data-live-head></div>
+      <div class="live-context" data-live-context hidden></div>
+      <div class="activity live-console" data-live-body role="log" aria-live="off"></div>
+    </div>
+  </template>
+  <footer class="live-foot"><span class="hint" data-live-status>Read-only. Streams while this tab is open.</span><label class="hint"><input type="checkbox" data-live-follow checked> Follow</label></footer>
+</section>
+</div>
+
+<div data-tab-panel="env">
+<section class="card">
+  <div class="card-header"><div><h2>Environment variables</h2><p class="hint">All variables set for this agent's tasks. Later entries win: shared provider, subscription, then agent profiles in order. Credentials show as •••••••• until you press Reveal (each reveal is audited); shared-provider keys can never be revealed.</p></div><span class="count">{{ env.len() }}</span></div>
+  {% if env.is_empty() %}
+  <div class="empty-state"><h3>No environment variables set</h3><p>This agent gets none from a subscription, shared provider or agent profile.</p></div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Variable</th><th>Value</th><th>Set by</th></tr></thead>
+    <tbody>
+    {% for v in env %}
+      <tr>
+        <td><code>{{ v.name }}</code></td>
+        <td>{% if v.hidden %}<span class="hint" data-env-value>••••••••{% if v.value.is_empty() %} (hidden){% endif %}</span>{% if !v.value.is_empty() %} <button type="button" class="secondary" data-env-reveal data-url="/agents/{{ agent.id }}/env-reveal" data-csrf="{{ user.csrf }}" data-ws="{{ ws }}" data-name="{{ v.name }}">Reveal</button>{% endif %}{% else %}<code class="wrap">{{ v.value }}</code>{% endif %}</td>
+        <td>{% for s in v.sources %}<span class="tag">{{ s }}</span> {% endfor %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+</div>
+
+<div data-tab-panel="mcp">
+<section class="card">
+  <div class="card-header"><div><h2>MCP servers</h2><p class="hint">Streamable-HTTP and stdio servers this agent's profiles pick, resolved from the servers available to your groups and your own servers. Placeholders are filled from the variables on the Environment variables tab.</p></div><span class="count">{{ mcp.len() }}</span></div>
+  {% if mcp.is_empty() %}
+  <div class="empty-state"><h3>No MCP servers</h3><p>None of this agent's profiles names an MCP server.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for m in mcp %}
+    <li class="item">
+      <div class="item-main">
+        <div class="item-title"><strong>{{ m.name }}</strong>{% if !m.kind.is_empty() %} <span class="tag">{{ m.kind }}</span>{% endif %}{% if m.missing %} <span class="tag tag-missing" title="server no longer available">unavailable</span>{% endif %}</div>
+        {% if !m.description.is_empty() %}<div class="agent-doing">{{ m.description }}</div>{% endif %}
+        {% if !m.missing_vars.is_empty() %}<small class="cell-sub warn">Needs {% for n in m.missing_vars %}<code>{{ n }}</code> {% endfor %}which no picked profile or subscription sets.</small>{% endif %}
+        <div class="item-meta">{% for s in m.sources %}<span class="tag tag-profile">{{ s }}</span>{% endfor %}</div>
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+</div>
+
+<div data-tab-panel="skills">
+<section class="card">
+  <div class="card-header"><div><h2>Skills</h2><p class="hint">Skill sets this agent's profiles pick. Their markdown skills are copied into the CLI's project skills directory at task start.</p></div><span class="count">{{ skills.len() }}</span></div>
+  {% if skills.is_empty() %}
+  <div class="empty-state"><h3>No skill sets</h3><p>None of this agent's profiles picks a skill set.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for s in skills %}
+    <li class="item">
+      <div class="item-main">
+        <div class="item-title"><strong>{{ s.name }}</strong>{% if s.missing %} <span class="tag tag-missing" title="skill set no longer available">unavailable</span>{% endif %}</div>
+        <div class="item-meta">
+          {% if s.skills.is_empty() %}<span class="hint">no skills</span>{% else %}{% for k in s.skills %}<span class="tag" title="skill">✦ {{ k }}</span>{% endfor %}{% endif %}
+        </div>
+        <div class="item-meta">{% for src in s.sources %}<span class="tag tag-profile">{{ src }}</span>{% endfor %}</div>
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+</div>
+{% endblock %}

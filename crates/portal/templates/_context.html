@@ -1,0 +1,14 @@
+{# Context window usage of a running task (crate::context::ContextView, HOME-56). portal.js
+   builds the same markup for the live activity tab. #}
+{% macro meter(c) %}
+<div class="ctx">
+  <div class="ctx-head"><span class="ctx-label">Context</span> <span class="ctx-value">{{ c.value }}{% if let Some(p) = c.percent %} · {{ p }} %{% endif %}</span></div>
+  {% if let Some(p) = c.percent %}<progress class="meter {{ c.level }}" max="100" value="{{ p }}">{{ p }} %</progress>{% endif %}
+  {% if !c.line.is_empty() %}<svg class="sparkline ctx-spark" viewBox="0 0 {{ crate::machine_stats::W }} {{ crate::machine_stats::H }}" preserveAspectRatio="none" role="img" aria-label="Context over this run"><path class="spark-area" d="{{ c.area }}"/><path class="spark-line" d="{{ c.line }}" vector-effect="non-scaling-stroke"/>{% if !c.threshold_y.is_empty() %}<line class="ctx-threshold" x1="0" x2="{{ crate::machine_stats::W }}" y1="{{ c.threshold_y }}" y2="{{ c.threshold_y }}" vector-effect="non-scaling-stroke"/>{% endif %}</svg>{% endif %}
+  {% if !c.note.is_empty() %}<div class="hint ctx-note">{{ c.note }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro inline(c) %}
+<div class="ctx ctx-inline"><span class="ctx-label">Context</span>{% if let Some(p) = c.percent %} <progress class="meter {{ c.level }}" max="100" value="{{ p }}">{{ p }} %</progress>{% endif %} <span class="ctx-value">{{ c.value }}{% if let Some(p) = c.percent %} · {{ p }} %{% endif %}</span></div>
+{% endmacro %}

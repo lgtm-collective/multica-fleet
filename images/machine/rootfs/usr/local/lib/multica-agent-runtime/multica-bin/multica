@@ -1,0 +1,6 @@
+#!/bin/sh
+# MULTICA_CLI_PATH target and `multica` first on the task's PATH (set by fleet-agent env-profile):
+# `repo checkout <https url>` lends the task's own git credential to the daemon's repo cache for that
+# one repository while the checkout runs (fleet-agent multica-cli, HOME-78); every other command is
+# a plain exec of the real CLI (FLEET_MULTICA_CLI_REAL).
+exec /usr/local/bin/fleet-agent multica-cli "$@"

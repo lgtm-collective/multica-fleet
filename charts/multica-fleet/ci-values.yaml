@@ -1,0 +1,12 @@
+multica: {serverUrl: "http://multica-backend.multica.svc:8080"}
+portal:
+  url: https://fleet.example
+  ingress: {enabled: true, tlsSecretName: fleet-tls}
+  providers:
+    - id: kanidm
+      displayName: Kanidm
+      issuer: https://id.example/oauth2/openid/multica-fleet
+      clientID: multica-fleet
+      clientSecretRef: {name: portal-oidc-kanidm, key: client-secret}
+      access: {anyGroup: ["apps@id.example"]}
+      admins: {anyGroup: ["admins@id.example"]}

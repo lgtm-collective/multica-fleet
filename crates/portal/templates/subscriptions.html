@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Subscriptions · {{ crate::app_name() }}{% endblock %}
+{% block page %}subscriptions{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{# One credential block per CLI (data-cred-for); portal.js shows only the picked CLI's block and
+   the picked credential option. Login-file options: paste the file, take it from a running machine
+   (dropdown + one button), and bind it to one machine. #}
+{% macro cred_block(h, s, editing, machines, all_machines) %}
+<div class="cred" data-cred-for="{{ h.id }}">
+  <div class="cred-methods">
+  {% for c in h.creds %}
+    <label class="cred-method">
+      <input type="radio" name="method_{{ h.id }}" value="{{ c.id }}"{% if s.selects_in(h.id, c.id, c.first) %} checked{% endif %}>
+      <span><strong>{{ c.field }}</strong> <span class="tag">{{ c.kind_label }}</span>{% if c.non_rotating %} <span class="tag">does not rotate</span>{% endif %}</span>
+    </label>
+  {% endfor %}
+  </div>
+  {% for c in h.creds %}
+  <div class="cred-detail" data-cred-option="{{ c.id }}"{% if !s.selects_in(h.id, c.id, c.first) %} hidden{% endif %}>
+    <p class="hint">{{ c.hint }}</p>
+    {% if let Some(path) = c.file %}
+    {% if !all_machines.is_empty() %}
+    <label>Machine <small class="hint">a login file is tied to one machine; the login terminal runs there</small>
+      <select name="machine_{{ h.id }}_{{ c.id }}"{% if let Some(l) = c.login %} data-login-machine="{{ l }}"{% endif %}>{% for (name, display) in all_machines %}<option value="{{ name }}"{% if s.machine_is(name) %} selected{% endif %}>{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+    {% if let Some(l) = c.login %}
+    <div class="login-terminal">
+      <a class="button secondary" data-login-link="{{ l }}" href="/subscriptions/login?machine={% for (name, _) in all_machines %}{% if loop.first %}{{ name }}{% endif %}{% endfor %}&login={{ l }}" target="_blank" rel="noopener">Open login terminal ↗</a>
+      <label class="check"><input type="checkbox" name="from_{{ h.id }}_{{ c.id }}" value="1"> Take <code>~/{{ path }}</code> from that machine after logging in</label>
+    </div>
+    {% endif %}
+    {% else %}<p class="hint">Create a <a href="/">machine</a> first: a login file is tied to one.</p>
+    {% endif %}
+    <label>{% if machines.is_empty() %}{{ c.field }}{% else %}…or paste the file{% endif %}{% if editing %} <small>leave empty to keep the current login{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
+      <textarea name="cred_{{ h.id }}_{{ c.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
+    {% else %}
+    <label>{{ c.field }}{% if editing %} <small>leave empty to keep the current one{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
+      <input type="password" name="cred_{{ h.id }}_{{ c.id }}" autocomplete="off" spellcheck="false" maxlength="1024"></label>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro sub_form(s, editing, harnesses, machines, all_machines, csrf, err) %}
+<form method="post" action="/subscriptions" class="modal-card">
+  <header class="modal-head">
+    <h2>{% if editing %}Edit subscription <code>{{ s.display() }}</code>{% else %}New subscription{% endif %}</h2>
+    <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+  </header>
+  <div class="modal-body stack">
+    {% if !err.is_empty() %}<div class="alert alert-error" role="alert"><p>{{ err }}</p></div>{% endif %}
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if editing %}<input type="hidden" name="editing" value="1"><input type="hidden" name="id" value="{{ s.id }}"><input type="hidden" name="name" value="{{ s.name }}"><input type="hidden" name="harness" value="{{ s.harness }}">{% endif %}
+    <div class="form-grid">
+      {% if !editing %}
+      <label>Name <small>lowercase, digits, -</small><input name="name" value="{{ s.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?"></label>
+      <label>CLI <small>fixed once created</small>
+        <select name="harness" data-harness-select>{% for h in harnesses %}<option value="{{ h.id }}"{% if h.id == s.harness %} selected{% endif %}>{{ h.label }}</option>{% endfor %}</select></label>
+      {% else %}
+      <p class="full">CLI: <strong>{{ s.harness_label() }}</strong></p>
+      {% endif %}
+    </div>
+    {% for h in harnesses %}{% if !editing || h.id == s.harness %}{% call cred_block(h, s, editing, machines, all_machines) %}{% endcall %}{% endif %}{% endfor %}
+  </div>
+  <footer class="modal-foot">
+    <button type="button" class="secondary" data-close-dialog>Cancel</button>
+    <button type="submit">{% if editing %}Save subscription{% else %}Create subscription{% endif %}</button>
+  </footer>
+</form>
+{% endmacro %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Subscriptions</h1>
+    <p>Logins of the agent CLIs: a subscription belongs to one CLI (Claude Code, Codex, Pi, Oh My Pi) and holds its
+    credential — a token, an API key or the CLI's login file. Each agent uses at most one subscription of its CLI, picked on the <a href="/agents">Agents</a> page;
+    several subscriptions can run side by side on one machine, each isolated to its own agents.</p>
+  </div>
+  <div class="actions"><button type="button" data-open-dialog="sub-new">+ New subscription</button></div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+
+<section class="card">
+  <div class="card-header"><h2>Your subscriptions</h2><span class="count">{{ subscriptions.len() }}</span></div>
+  {% if subscriptions.is_empty() %}
+  <div class="empty-state"><h3>No subscriptions yet</h3><p>Create one for each login you want your agents to use, e.g. a Claude Code token.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for s in subscriptions %}
+    <li class="item">
+      <div class="agent-avatar provider-{{ s.harness }}" aria-hidden="true">{{ s.name.chars().next().unwrap_or('?') }}</div>
+      <div class="item-main">
+        <div class="item-title"><strong>{{ s.display() }}</strong> <span class="tag">{{ s.harness_label() }}</span></div>
+        <div class="item-meta">
+          <span class="tag tag-var">{{ s.credential_summary() }}</span>
+          {% if s.is_login_file() %}{% if let Some(m) = s.machine %}<span class="tag" title="login file is tied to this machine">on {{ m }}</span>{% endif %}{% endif %}
+        </div>
+        {% if s.is_login_file() %}
+          {% if let Some(st) = s.status %}
+          <small class="cell-sub {% if st.expired %}error{% else %}hint{% endif %}">{{ st.line() }}</small>
+          {% endif %}
+          <small class="cell-sub hint">All agents of this subscription share one login file on its machine, so OAuth refreshes keep them logged in together. The portal's copy only seeds a new machine; use Edit → take from machine to refresh it.</small>
+        {% endif %}
+      </div>
+      <div class="actions end">
+        <button type="button" class="secondary" data-open-dialog="sub-edit-{{ s.id }}">Edit</button>
+        <form method="post" action="/subscriptions/{{ s.id }}/delete" data-confirm="Delete subscription {{ s.display() }}? Agents using it fall back to the machine's own login."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+      </div>
+      <dialog id="sub-edit-{{ s.id }}" class="modal">{% call sub_form(s, true, harnesses, machines, all_machines, user.csrf, "") %}{% endcall %}</dialog>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header"><div><h2>Shared providers</h2><p class="hint">Provided by the admins (no subscription needed): pick one on the <a href="/agents">Agents</a> page for a Pi or Oh My Pi agent, then choose one of its models.</p></div><span class="count">{{ shared_providers.len() }}</span></div>
+  {% if shared_providers.is_empty() %}
+  <div class="empty-state"><h3>No shared providers</h3><p>None are configured for your groups yet.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for p in shared_providers %}
+    <li class="item">
+      <div class="agent-avatar provider-pi" aria-hidden="true">⚡</div>
+      <div class="item-main">
+        <div class="item-title"><strong>{{ p.display_name }}</strong> <span class="tag">{{ p.name }}</span> <span class="tag">no subscription needed</span></div>
+        {% if !p.description.is_empty() %}<div class="agent-doing">{{ p.description }}</div>{% endif %}
+        <div class="item-meta">{% for m in p.models %}<span class="tag" title="{{ m.id }}">{{ m.name }}</span>{% endfor %}</div>
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<dialog id="sub-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% call sub_form(self.new_form(), false, harnesses, machines, all_machines, user.csrf, self.dialog_error(false)) %}{% endcall %}</dialog>
+{% if error.is_some() && editing %}<dialog id="sub-retry" class="modal" data-open-on-load>{% call sub_form(form, true, harnesses, machines, all_machines, user.csrf, self.dialog_error(true)) %}{% endcall %}</dialog>{% endif %}
+{% endblock %}

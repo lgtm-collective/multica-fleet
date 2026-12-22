@@ -1,0 +1,3 @@
+#!/bin/sh
+# COLD_RESUME guard (HOME-51): declines an expensive cold `claude --resume` (fleet-agent cold-resume).
+exec /usr/local/bin/fleet-agent cold-resume "$@"

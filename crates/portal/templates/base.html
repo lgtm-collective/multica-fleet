@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "timeout": 20000}'>
+  <title>{% block title %}{{ crate::app_name() }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/portal.css?v={{ crate::asset_version() }}">
+  <script src="/static/htmx.min.js?v={{ crate::asset_version() }}" defer></script>
+  <script src="/static/htmx-sse.min.js?v={{ crate::asset_version() }}" defer></script>
+  <script src="/static/portal.js?v={{ crate::asset_version() }}" defer></script>
+</head>
+<body data-page="{% block page %}{% endblock %}"{% if let Some(csrf) = csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
+{% block body %}
+  <div class="app">
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-mark">{{ crate::app_mark() }}</span> {{ crate::app_name() }}</a>
+      {% block nav %}{% endblock %}
+    </aside>
+    <main class="content{% block main_class %}{% endblock %}">
+      <div class="content-inner">
+      {% block content %}{% endblock %}
+      </div>
+    </main>
+  </div>
+{% endblock %}
+</body>
+</html>

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "schedule": ["before 6am on monday"],
+  "automerge": true,
+  "platformAutomerge": true,
+  "prConcurrentLimit": 5,
+  "packageRules": [
+    {
+      "description": "Rust crates: one PR for all minor/patch updates",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Rust dependencies"
+    },
+    {
+      "description": "GitHub Actions in one PR",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Agent CLIs of the machine image in one PR",
+      "matchFileNames": ["images/machine/Dockerfile"],
+      "matchDepNames": [
+        "@anthropic-ai/claude-code",
+        "@openai/codex",
+        "@earendil-works/pi-coding-agent"
+      ],
+      "groupName": "agent CLIs"
+    },
+    {
+      "description": "Base images of the machine image in one PR",
+      "matchFileNames": ["images/**/Dockerfile"],
+      "matchDatasources": ["docker"],
+      "groupName": "base images"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "`# renovate: datasource=… depName=… [registryUrl=…] [extractVersion=…] [versioning=…]` above an `ARG *_VERSION=` in Dockerfiles. `# renovate-digest:` lines (gh, omp: version + SHA256) stay manual.",
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)Dockerfile$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: registryUrl=(?<registryUrl>\\S+))?(?: extractVersion=(?<extractVersion>\\S+))?(?: versioning=(?<versioning>\\S+))?\\s+ARG [A-Z0-9_]+=(?<currentValue>\\S+)"
+      ]
+    }
+  ],
+  "customDatasources": {
+    "chrome-for-testing": {
+      "defaultRegistryUrlTemplate": "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json",
+      "format": "json",
+      "transformTemplates": ["{\"releases\": [{\"version\": channels.Stable.version}]}"]
+    }
+  }
+}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# MULTICA_PI_PATH target: cold-resume guard for pi (fleet-agent cold-resume).
+if [ -n "${COLD_RESUME_NEXT_PI:-}" ]; then
+  export COLD_RESUME_NEXT="${COLD_RESUME_NEXT_PI}"
+fi
+export COLD_RESUME_CLI=pi
+exec /usr/local/bin/fleet-agent cold-resume "$@"

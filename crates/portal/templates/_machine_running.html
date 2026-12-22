@@ -1,0 +1,16 @@
+{% import "_context.html" as ctx %}
+{% if let Some(e) = error %}<p class="hint">{{ e }}</p>{% endif %}
+{% if tasks.is_empty() %}{% if error.is_none() %}<div class="idle-note"><span class="state state-idle">idle</span> <span class="hint">No agent is working on this machine right now.</span></div>{% endif %}{% else %}
+<ul class="item-list compact">
+{% for t in tasks %}
+  <li class="item">
+    <div class="agent-avatar provider-{{ t.cli }}" aria-hidden="true">{{ t.cli.chars().next().unwrap_or('?') }}</div>
+    <div class="item-main">
+      <div class="item-title"><span class="state state-working">working</span> <strong>{% if !t.href.is_empty() %}<a href="{{ t.href }}">{% endif %}{% if t.agent.is_empty() %}{{ t.cli }}{% else %}{{ t.agent }}{% endif %}{% if !t.href.is_empty() %}</a>{% endif %}</strong>{% if !t.issue.is_empty() %} <span class="agent-doing">on {% if !t.href.is_empty() %}<a href="{{ t.href }}">{{ t.issue }}</a>{% else %}{{ t.issue }}{% endif %}</span>{% endif %}</div>
+      <div class="item-meta"><span class="meta">{{ t.cli }}{% if !t.model.is_empty() %} · {{ t.model }}{% endif %}</span><span class="meta">for {{ t.running }}</span><span class="meta">CPU {{ t.cpu }}</span><span class="meta">memory {{ t.memory }}</span>{% if !t.children.is_empty() %}<span class="meta hint">runs {{ t.children }}</span>{% endif %}</div>
+      {% if let Some(c) = t.context %}{% call ctx::meter(c) %}{% endcall %}{% endif %}
+    </div>
+  </li>
+{% endfor %}
+</ul>
+{% endif %}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Bounded lookups over the task's handoff transcript (fleet-agent history).
+exec /usr/local/bin/fleet-agent history --workdir "${MULTICA_TASK_WORKDIR:-$PWD}" "$@"

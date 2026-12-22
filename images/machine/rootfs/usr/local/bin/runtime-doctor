@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# runtime-doctor: what works in this container. No tokens are printed.
+#   --json  versions only, as JSON
+# Exit status 0, unless --strict and a check failed.
+set -uo pipefail
+LIB=/usr/local/lib/multica-agent-runtime
+# shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/common.sh
+. "$LIB/common.sh"
+if [ -r "${XDG_RUNTIME_DIR:-/run/agent}/agent.env" ]; then
+  # shellcheck disable=SC1091
+  . "${XDG_RUNTIME_DIR:-/run/agent}/agent.env"
+fi
+
+strict=0
+for a in "$@"; do
+  case "$a" in
+    --strict) strict=1 ;;
+    --json) exec cat /etc/multica-agent-runtime/versions.json ;;
+    -h | --help) sed -n '2,4p' "$0"; exit 0 ;;
+  esac
+done
+
+failed=0
+section() { printf '\n== %s\n' "$*"; }
+ok() { printf '  [ok]   %s\n' "$*"; }
+no() { printf '  [--]   %s\n' "$*"; }
+bad() { printf '  [FAIL] %s\n' "$*"; failed=1; }
+hint() { printf '         %s\n' "$*"; }
+
+section "image"
+jq -r '"  \(.multica), Claude Code \(."claude-code"), Codex \(.codex), Pi \(.pi), Oh My Pi \(.omp)"' \
+  /etc/multica-agent-runtime/versions.json 2>/dev/null || bad "versions.json missing"
+printf '  uid %s, HOME %s\n' "$(id -u)" "$HOME"
+
+section "agent CLIs (one Multica runtime each)"
+for c in claude codex pi omp; do
+  if command -v "$c" >/dev/null; then ok "$c: $(command -v "$c")"; else no "$c not installed"; fi
+done
+
+section "logins"
+if [ -s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json" ]; then ok "Claude Code: subscription login ($CLAUDE_CONFIG_DIR/.credentials.json)"
+elif is_set CLAUDE_CODE_OAUTH_TOKEN; then ok "Claude Code: CLAUDE_CODE_OAUTH_TOKEN"
+elif is_set ANTHROPIC_API_KEY; then ok "Claude Code: ANTHROPIC_API_KEY"
+elif is_set ANTHROPIC_BASE_URL; then ok "Claude Code: ANTHROPIC_BASE_URL ($ANTHROPIC_BASE_URL)"
+else no "Claude Code: not logged in"; hint "web shell: claude, then /login (paste the code back)"; fi
+if [ -s "$HOME/.codex/auth.json" ]; then ok "Codex: login (~/.codex/auth.json)"
+elif is_set OPENAI_API_KEY; then ok "Codex: OPENAI_API_KEY"
+else no "Codex: not logged in"; hint "codex login --device-auth"; fi
+if is_set MULTICA_TOKEN; then ok "Multica: MULTICA_TOKEN, server ${MULTICA_SERVER_URL:-default}"
+else no "Multica: MULTICA_TOKEN not set (daemon waits)"; fi
+if is_set GH_TOKEN; then ok "GitHub: GH_TOKEN"; elif gh auth status >/dev/null 2>&1; then ok "GitHub: gh login"; else no "GitHub: no token"; fi
+if tea login list 2>/dev/null | grep -q gitea; then ok "Gitea: tea login ${GITEA_URL:-}"; else no "Gitea: no tea login (GITEA_URL + GITEA_TOKEN)"; fi
+if is_set AZURE_DEVOPS_EXT_PAT; then ok "Azure DevOps: AZURE_DEVOPS_EXT_PAT (az devops, no az login)"; else no "Azure DevOps: AZURE_DEVOPS_EXT_PAT not set"; fi
+hint "MCP OAuth with a localhost callback: copy the failed redirect URL from the browser, curl '<url>' here"
+
+section "Docker"
+printf '  mode %s (DIND_MODE), DOCKER_HOST %s\n' "${DIND_ACTIVE_MODE:-unknown}" "${DOCKER_HOST:-}"
+if docker info >/dev/null 2>&1; then
+  ok "$(docker info --format 'server {{.ServerVersion}}, storage {{.Driver}}, cgroup {{.CgroupVersion}}, {{.SecurityOptions}}' 2>/dev/null)"
+  ok "$(docker compose version 2>/dev/null), $(docker buildx version 2>/dev/null | cut -d' ' -f1-2)"
+else
+  no "no Docker daemon answers"
+  if [ -s "${XDG_RUNTIME_DIR}/dockerd.log" ]; then hint "log: ${XDG_RUNTIME_DIR}/dockerd.log"; fi
+fi
+printf '  seccomp %s, AppArmor %s, no_new_privs %s, userns %s (%s ids), /proc masked %s, /dev/net/tun %s\n' \
+  "$(seccomp_mode)" "$(apparmor_profile)" "$(no_new_privs)" \
+  "$(in_userns && echo yes || echo no)" "$(userns_size)" \
+  "$(proc_masked && echo yes || echo no)" "$([ -c /dev/net/tun ] && echo yes || echo no)"
+
+section "task sandbox"
+# shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/sandbox.sh
+. "$LIB/sandbox.sh"
+printf '  AGENT_SANDBOX %s, active for: %s, %s\n' "${AGENT_SANDBOX:-off}" "${AGENT_SANDBOX_ACTIVE:-none}" "$(bwrap --version 2>/dev/null)"
+if out=$(sandbox_preflight); then ok "bwrap can create user, pid, ipc and uts namespaces"
+elif [ "${AGENT_SANDBOX_PREFLIGHT:-}" = ok ]; then
+  # e.g. the web shell's container: masked /proc, default seccomp. Tasks run in the daemon's container.
+  ok "the daemon's container passed the bwrap check at start (tasks run there)"
+  no "not usable in this container: $out"
+elif [ "${AGENT_SANDBOX:-off}" = off ]; then no "bwrap cannot create namespaces here: $out"
+else bad "bwrap cannot create namespaces here: $out"; fi
+homes=${AGENT_SANDBOX_HOMES:-/data/agent-homes}
+if [ -d "$homes" ]; then
+  ok "per-agent homes in $homes: $(find "$homes" -mindepth 1 -maxdepth 1 -type d | wc -l) (created on an agent's first task), $(du -sh "$homes" 2>/dev/null | cut -f1)"
+fi
+printf '  pass-through: %s\n' "${AGENT_SANDBOX_PASS_ENV:-none}"
+
+if command -v claude >/dev/null; then
+  section "Claude cold resume"
+  lifetime="Claude's (1 h subscription, 5 min API key)"
+  [ -z "${COLD_RESUME_IDLE_MINUTES:-}" ] || lifetime="$COLD_RESUME_IDLE_MINUTES min"
+  printf '  auto-compact window %s, cold-resume guard %s (from %s tokens, cache lifetime %s, model switches)\n' \
+    "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-Claude default or settings}" "${COLD_RESUME:-on}" \
+    "${COLD_RESUME_MIN_TOKENS:-150000}" "$lifetime"
+  events=${COLD_RESUME_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/multica-cold-resume}/events.jsonl
+  if [ -s "$events" ]; then
+    ok "cold resumes declined: $(grep -c '"action": "declined"' "$events"), hand-offs passed: $(grep -c '"action": "handoff"' "$events") (last: $(tail -n 1 "$events" | jq -r '"\(.time) \(.action) \(.session) \(.reason // "")"' 2>/dev/null))"
+  fi
+fi
+
+section "env profiles"
+pdecl=${AGENT_PROFILES_DIR:-/etc/multica-agent-runtime/profiles}
+if [ -d "$pdecl" ]; then
+  # the same loader as env-profile: names, MCP servers and broken files
+  /usr/local/bin/fleet-agent profiles-summary "$pdecl" | sed 's/^/  /'
+else
+  no "no declarative profiles ($pdecl not mounted; optional: ConfigMap / Secret)"
+fi
+
+section "browser"
+if out=$(/opt/google/chrome/chrome --version 2>&1); then ok "$out (/opt/google/chrome/chrome)"; else bad "chrome: $out"; fi
+ok "playwright $(playwright --version 2>/dev/null | awk '{print $2}'), MCPs: playwright-mcp, chrome-devtools-mcp"
+registered=() missing=()
+for entry in "claude|${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.claude.json|.mcpServers" \
+  "pi|$HOME/.pi/agent/mcp.json|.mcpServers" \
+  "omp|$HOME/.omp/agent/mcp.json|.mcpServers"; do
+  IFS='|' read -r agent file key <<<"$entry"
+  command -v "$agent" >/dev/null || continue
+  if jq -e "$key | has(\"playwright\") and has(\"chrome-devtools\")" "$file" >/dev/null 2>&1; then
+    registered+=("$agent")
+  else missing+=("$agent"); fi
+done
+if command -v codex >/dev/null; then
+  if grep -qE '^\[mcp_servers\.("?)playwright\1\]' "$HOME/.codex/config.toml" 2>/dev/null; then
+    registered+=(codex)
+  else missing+=(codex); fi
+fi
+[ "${#registered[@]}" -eq 0 ] || ok "browser MCPs (playwright, chrome-devtools) for: ${registered[*]}"
+[ "${#missing[@]}" -eq 0 ] || no "browser MCPs not registered for: ${missing[*]} (BROWSER_MCP=${BROWSER_MCP:-1})"
+shm_kb=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $2}')
+printf '  /dev/shm %s MiB%s\n' "$(( ${shm_kb:-0} / 1024 ))" "$([ "${shm_kb:-0}" -lt 1048576 ] && echo ' (small: Chrome uses --disable-dev-shm-usage)')"
+
+section "caches"
+check_url() {
+  local name=$1 url=$2
+  local code
+  # any HTTP answer counts (e.g. olah answers 404 on /): only no connection or TLS is a failure
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -m 5 "$url" 2>/dev/null) || code=000
+  if [ "$code" != 000 ]; then ok "$name $url${code:+ (HTTP $code)}"; else bad "$name $url not reachable"; fi
+}
+subs=$(printf '%s\n' "${NIX_CONFIG:-}" | sed -nE 's/^[[:space:]]*extra-substituters[[:space:]]*=[[:space:]]*//p' | tr ' ' '\n' | sed '/^$/d')
+if [ -n "$subs" ]; then
+  while IFS= read -r s; do check_url "Nix" "${s%%\?*}/nix-cache-info"; done <<<"$subs"
+else no "Nix: cache.nixos.org only (NIX_CONFIG extra-substituters)"; fi
+if [ -n "${PIP_INDEX_URL:-}" ]; then check_url "pip/uv" "$PIP_INDEX_URL"; else no "pip/uv: PyPI (PIP_INDEX_URL, UV_DEFAULT_INDEX)"; fi
+if [ -n "${HF_ENDPOINT:-}" ]; then check_url "Hugging Face" "$HF_ENDPOINT"; else no "Hugging Face: huggingface.co (HF_ENDPOINT)"; fi
+if [ -n "${NPM_CONFIG_REGISTRY:-}" ]; then check_url "npm" "$NPM_CONFIG_REGISTRY"; else no "npm: registry.npmjs.org (NPM_CONFIG_REGISTRY)"; fi
+printf '  CA bundle %s\n' "${SSL_CERT_FILE:-system default}"
+
+section "storage"
+df -h "$HOME" /data 2>/dev/null | sed 's/^/  /'
+
+echo
+if (( strict && failed )); then exit 1; fi
+exit 0

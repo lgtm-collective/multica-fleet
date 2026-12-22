@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Account blocked · {{ crate::app_name() }}{% endblock %}
+{% block page %}blocked{% endblock %}
+{% block body %}
+<main class="auth">
+  <div class="auth-panel">
+    <span class="brand"><span class="brand-mark">{{ crate::app_mark() }}</span> {{ crate::app_name() }}</span>
+    <div class="auth-card">
+      <div>
+        <h1>Account blocked</h1>
+        <p class="lead">This account has been blocked by an administrator.</p>
+      </div>
+      {% if let Some(r) = reason %}<div class="alert alert-error" role="alert"><p>{{ r }}</p></div>{% endif %}
+      {% if let Some(csrf) = csrf %}
+      <form method="post" action="/logout" class="form-actions">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="secondary">Log out</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+</main>
+{% endblock %}

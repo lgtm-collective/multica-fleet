@@ -1,0 +1,50 @@
+{% if let Some(e) = error %}<div class="card-body"><p class="hint">{{ e }}</p></div>{% else %}
+{% if workspaces.is_empty() %}<div class="empty-state"><h3>No workspace data</h3><p>Nothing of a Multica workspace is stored on this machine yet.</p></div>{% else %}
+<div class="ws-summary">
+  <dl class="ws-stats">
+    <div><dt>Workspaces</dt><dd>{{ workspaces.len() }}</dd></div>
+    <div><dt>Task directories</dt><dd>{{ task_count }}</dd></div>
+    <div><dt>In use now</dt><dd>{{ in_use_count }}</dd></div>
+    <div><dt>Disk used</dt><dd>{{ total }}</dd></div>
+  </dl>
+  <form method="post" action="/machines/{{ name }}/workspaces/delete#workspaces" class="ws-cleanup" data-confirm="Delete all idle task directories unused for the given number of days?">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label for="ws-days">Delete idle task data unused for</label>
+    <span class="with-unit"><input id="ws-days" type="number" name="older_than_days" min="1" value="7" required><span>days</span></span>
+    <button type="submit" class="secondary danger">Delete old task data</button>
+  </form>
+</div>
+<div class="ws-list">
+{% for w in workspaces %}
+<details class="ws">
+  <summary>
+    <span class="ws-title"><strong>{{ w.name }}</strong><code>{{ w.dir }}</code></span>
+    <span class="ws-meta"><span>{{ crate::agent::human(w.size_bytes) }}</span><span>{{ w.tasks.len() }} task{% if w.tasks.len() != 1 %}s{% endif %}</span><span>active {{ crate::agent::age(w.last_activity_seconds) }} ago</span></span>
+    <span class="ws-state">{% if w.in_use %}<span class="state state-working">in use</span>{% else if w.protected %}<span class="state state-idle">protected</span>{% else %}<span class="state">idle</span>{% endif %}</span>
+  </summary>
+  <div class="ws-body">
+    {% if w.tasks.is_empty() %}<p class="hint ws-empty">No task directories.</p>{% else %}
+    <div class="table-wrap"><table class="machines ws-tasks">
+      <thead><tr><th>Task directory</th><th>Issue</th><th class="num">Size</th><th>Last activity</th><th></th></tr></thead>
+      <tbody>
+      {% for t in w.tasks %}
+        <tr>
+          <td><code>{{ t.name }}</code></td>
+          <td>{% if t.issue_id.is_empty() %}<span class="hint">–</span>{% else %}<code class="hint">{{ t.issue_id }}</code>{% endif %}</td>
+          <td class="num">{{ crate::agent::human(t.size_bytes) }}</td>
+          <td>{{ crate::agent::age(t.last_activity_seconds) }} ago</td>
+          <td class="end">{% if t.in_use %}<span class="state state-working">in use</span>{% else if t.deletable %}<form method="post" action="/machines/{{ name }}/workspaces/delete#workspaces" data-confirm="Delete task directory {{ t.name }}?"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="dir" value="{{ w.dir }}"><input type="hidden" name="task" value="{{ t.name }}"><button type="submit" class="secondary danger">Delete</button></form>{% else if !t.reasons.is_empty() %}<span class="hint">{{ t.reasons.join("; ") }}</span>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% endif %}
+    {% if w.deletable %}<div class="ws-foot">
+      <span class="hint">Removes every task directory of this workspace from the machine.</span>
+      <form method="post" action="/machines/{{ name }}/workspaces/delete#workspaces" data-confirm="Delete all data of workspace {{ w.dir }}?"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="dir" value="{{ w.dir }}"><button type="submit" class="secondary danger">Delete workspace data</button></form>
+    </div>{% else if !w.reasons.is_empty() %}<div class="ws-foot"><span class="hint">Cannot be deleted as a whole: {{ w.reasons.join("; ") }}</span></div>{% endif %}
+  </div>
+</details>
+{% endfor %}
+</div>
+{% endif %}{% endif %}

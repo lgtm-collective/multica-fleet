@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% block title %}Agents · {{ crate::app_name() }}{% endblock %}
+{% block page %}agents{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+
+{% macro agent_model_fields(ag) %}
+      <label class="full">Model <small>the models the chosen CLI offers</small>
+        <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}" data-thinking-current="{{ ag.thinking_level }}" data-shared-fixed="{{ ag.shared }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint loading"><span class="spinner" aria-hidden="true"></span> Loading the CLI's models…</small></span>
+      </label>
+      <label class="full">Direct handoff threshold <small>tokens; empty = installation default. Sessions above it continue with a digest instead of a native session. Passed as HANDOFF_DIRECT_MAX_TOKENS to this agent's tasks.</small>
+        <input name="handoff_direct_max_tokens" type="number" min="1" step="1" inputmode="numeric" value="{{ ag.handoff_direct_max_tokens }}" placeholder="installation default">
+      </label>
+      <label class="full">Auto-compact threshold <small>auto compact is always on; this only moves when it starts. A share of the context window (e.g. <code>80%</code>) or a token count (e.g. <code>150000</code>); empty = the CLI's default. Codex and Pi take tokens, so a percentage is converted with the model's window (unknown window: CLI default).</small>
+        <input name="auto_compact_threshold" type="text" inputmode="numeric" pattern="\s*[0-9][0-9_,]*\s*%?\s*" value="{{ ag.auto_compact_threshold }}" placeholder="CLI default">
+      </label>
+{% endmacro %}
+
+{% macro agent_sharing_field(ag, groups) %}
+      <label class="full">Shared with <small>private: only you can assign it work in Multica; a group: its members can too (<a href="/groups">manage groups</a>)</small>
+        <select name="group">
+          <option value=""{% if ag.group.is_empty() %} selected{% endif %}>Private (only you)</option>
+          {% if ag.group_missing %}<option value="{{ ag.group }}" selected>{{ ag.group }} (not available — private)</option>{% endif %}
+          {% for g in groups %}<option value="{{ g.name }}"{% if g.name == ag.group %} selected{% endif %}>{% if g.shared %}👥 {% endif %}{{ g.name }} · {{ g.members }} member{% if g.members != 1 %}s{% endif %}{% if !g.description.is_empty() %} — {{ g.description }}{% endif %}</option>{% endfor %}
+        </select>
+      </label>
+{% endmacro %}
+
+{% macro agent_profiles_fieldset(ag, profiles) %}
+    <fieldset>
+      <legend>Agent profiles <small class="hint">variables, MCP servers and skill sets for its tasks (<a href="/agent-profiles">manage</a>)</small></legend>
+      {% if profiles.is_empty() %}<p class="hint">No agent profiles yet.</p>{% endif %}
+      <div class="choice-list">
+      {% for p in profiles %}
+        <label class="choice">
+          <input type="checkbox" name="profile:{{ p.name }}" data-profile="{{ p.name }}" data-vars="{{ p.fingerprints }}"{% if ag.uses(p.name.as_str()) %} checked{% endif %}>
+          <span class="choice-body"><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}{% if !p.summary.is_empty() %}<small class="cell-sub">{{ p.summary }}</small>{% endif %}</span>
+        </label>
+      {% endfor %}
+      </div>
+      <p class="alert alert-error" data-collisions hidden></p>
+    </fieldset>
+{% endmacro %}
+
+{% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, shared_providers, groups, ws, csrf, action, form_id) %}
+<form method="post" action="{{ action }}" class="modal-card"{% if !editing %} data-wizard="1"{% endif %}{% if !ag.machine.is_empty() %} data-agent-machine="{{ ag.machine }}"{% endif %}>
+  <header class="modal-head">
+    <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
+    <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+  </header>
+  <div class="modal-body stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
+    {% if editing %}
+    <div class="form-grid">
+      <label class="full">Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
+      <p class="full">CLI <small class="hint">fixed once created</small><br><strong>{{ crate::subscriptions::harness_label(ag.provider) }}</strong> <span class="hint">on {{ ag.machine }} · runtime {{ ag.runtime }}</span></p>
+      <p class="full">Subscription <small class="hint">fixed once created (<a href="/subscriptions">manage</a>)</small><br><strong>{% if !ag.shared.is_empty() %}⚡ {% for p in shared_providers %}{% if p.name == ag.shared %}{{ p.display_name }}{% endif %}{% endfor %}{% if ag.shared_missing %}{{ ag.shared }} (not available){% endif %}{% else if ag.subscription.is_empty() %}None — the machine's own login of the CLI{% else %}{{ ag.subscription_display() }}{% if ag.subscription_missing %} (deleted){% endif %}{% endif %}</strong></p>
+      {% for s in subscriptions %}{% if s.id == ag.subscription %}<span hidden data-subscription-fixed data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"></span>{% endif %}{% endfor %}
+      {% call agent_model_fields(ag) %}{% endcall %}
+      {% call agent_sharing_field(ag, groups) %}{% endcall %}
+    </div>
+    {% call agent_profiles_fieldset(ag, profiles) %}{% endcall %}
+    {% else %}
+    <div class="form-grid" data-create-step="1">
+      <label>Machine <small>cannot be changed later</small>
+        <select data-machine-select aria-label="Machine">{% for m in machines %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+      <label>CLI <small>cannot be changed later</small>
+        <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}" data-provider="{{ r.provider }}" data-machine="{{ r.machine }}" title="runtime {{ r.name }} on {{ r.machine }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.cli_label() }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
+      <label class="full">Subscription <small>the login of its CLI (<a href="/subscriptions">manage</a>)</small>
+        <select name="subscription" data-subscription required>
+          <option value="" data-vars="{}" disabled selected hidden>Select a subscription…</option>
+          {% for s in subscriptions %}<option value="{{ s.id }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.id == ag.subscription %} selected{% endif %}>{{ s.display() }}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endfor %}
+          {% if !shared_providers.is_empty() %}
+          <optgroup label="Shared providers (no subscription needed)">
+            {% for p in shared_providers %}<option value="shared:{{ p.name }}" data-harness="pi omp" data-profile="shared:{{ p.name }}" data-vars="{}"{% if p.name == ag.shared %} selected{% endif %}>⚡ {{ p.display_name }}{% if !p.description.is_empty() %} — {{ p.description }}{% endif %}</option>{% endfor %}
+          </optgroup>
+          {% endif %}
+        </select></label>
+    </div>
+    <div data-create-step="2" hidden>
+      <div class="form-grid">
+        <label class="full">Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
+        {% call agent_model_fields(ag) %}{% endcall %}
+        <label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>
+        {% call agent_sharing_field(ag, groups) %}{% endcall %}
+      </div>
+      {% call agent_profiles_fieldset(ag, profiles) %}{% endcall %}
+    </div>
+    {% endif %}
+  </div>
+  <footer class="modal-foot">
+    <button type="button" class="secondary" data-close-dialog>Cancel</button>
+    {% if editing %}
+    <button type="submit">Save agent</button>
+    {% else %}
+    <button type="button" class="secondary" data-create-back hidden>Back</button>
+    <button type="button" data-create-next>Next</button>
+    <button type="submit" hidden>Create agent</button>
+    {% endif %}
+  </footer>
+</form>
+{% endmacro %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Agents</h1>
+    <p>Multica agents on your machines: what they are doing right now, their model, subscription and agent profiles.</p>
+  </div>
+  <div class="actions">
+    {% if workspaces.len() > 1 %}
+    <form method="get" action="/agents" class="actions">
+      <select name="ws" aria-label="Workspace">{% for (id, name) in workspaces %}<option value="{{ id }}"{% if *id == ws %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+      <button class="secondary" type="submit">Switch</button>
+    </form>
+    {% endif %}
+    {% if !runtimes.is_empty() %}<button type="button" data-open-dialog="agent-new">+ New agent</button>{% endif %}
+  </div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+{% if let Some(n) = sharing_note %}<div class="alert alert-warn" role="status"><p><strong>Agent sharing:</strong> {{ n }}. Group members must be members (not guests) of the agent's Multica workspace; you yourself are always left out.</p></div>{% endif %}
+
+<section class="card">
+  {% if agents.is_empty() %}
+  <div class="empty-state">
+    <h3>No agents on your machines yet</h3>
+    <p>{% if runtimes.is_empty() %}Runtimes appear once one of your <a href="/">machines</a> is online.{% else %}Create one with <strong>+ New agent</strong>.{% endif %}</p>
+  </div>
+  {% else %}
+  <ul class="item-list">
+  {% for ag in agents %}
+    <li class="item agent" id="agent-{{ ag.id }}">
+      <div class="agent-avatar provider-{{ ag.provider }}" aria-hidden="true">{{ ag.name.chars().next().unwrap_or('?') }}</div>
+      <div class="item-main">
+        <div class="item-title"><strong><a href="/agents/{{ ag.id }}?ws={{ ws }}">{{ ag.name }}</a></strong> <span class="state state-{{ ag.activity.state }}">{{ ag.activity.state }}</span></div>
+        <div class="agent-doing">{{ ag.activity.what }}{% if !ag.activity.when.is_empty() %} <span class="hint">· {{ ag.activity.when }}</span>{% endif %}</div>
+        <div class="item-meta">
+          <span class="meta">{{ ag.provider }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}{% if !ag.thinking_level.is_empty() %} · thinking {{ ag.thinking_level }}{% endif %}</span>
+          <span class="meta">on <a href="/machines/{{ ag.machine }}">{{ ag.machine }}</a></span>
+          {% if !ag.subscription.is_empty() %}{% if ag.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ ag.subscription_display() }}?</span>{% else %}<span class="tag tag-sub" title="subscription">★ {{ ag.subscription_display() }}</span>{% endif %}{% endif %}
+          {% if !ag.shared.is_empty() %}{% if ag.shared_missing %}<span class="tag tag-missing" title="shared provider does not exist or is not available">{{ ag.shared }}?</span>{% else %}<span class="tag tag-shared" title="shared provider">⚡ {{ ag.shared }}</span>{% endif %}{% endif %}
+          {% if !ag.group.is_empty() %}{% if ag.group_missing %}<span class="tag tag-missing" title="user group does not exist or is not available: the agent is private">👥 {{ ag.group }}?</span>{% else %}<span class="tag" title="shared with this user group">👥 {{ ag.group }}</span>{% endif %}{% endif %}
+          {% for p in ag.profiles %}<span class="tag tag-profile">{{ p }}</span>{% endfor %}
+          {% for k in ag.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}
+          {% for p in ag.missing_profiles %}<span class="tag tag-missing" title="profile does not exist">{{ p }}?</span>{% endfor %}
+        </div>
+      </div>
+      <div class="actions end">
+        <button type="button" class="secondary" data-open-dialog="agent-edit-{{ ag.id }}">Edit</button>
+        <form method="post" action="/agents/{{ ag.id }}/delete" data-confirm="Delete agent {{ ag.name }}? Its runs stay in Multica, but it can no longer be assigned work.">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
+          <button type="submit" class="secondary danger">Delete</button>
+        </form>
+      </div>
+      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), user_groups.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+{% if !runtimes.is_empty() %}
+<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), user_groups.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
+{% endif %}
+{% endblock %}

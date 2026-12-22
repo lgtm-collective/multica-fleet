@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Audit log · {{ crate::app_name() }}{% endblock %}
+{% block page %}audit{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Audit log</h1>
+    <p>Who did what, newest first (at most {{ limit }} events).</p>
+  </div>
+</div>
+
+<section class="card">
+  <div class="card-header">
+    <form method="get" action="/audit" class="actions">
+      <input name="action" value="{{ action }}" placeholder="action, e.g. machine.create">
+      <input name="who" value="{{ who }}" placeholder="email or identity">
+      <button class="secondary" type="submit">Filter</button>
+      {% if !action.is_empty() || !who.is_empty() %}<a class="button secondary" href="/audit">Clear</a>{% endif %}
+    </form>
+    <span class="hint">{% if dir %}daily and size-rotated JSONL files on the audit volume{% else %}log output only (no audit volume){% endif %}</span>
+  </div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Time (UTC)</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for e in events %}
+    <tr><td><small>{{ e.time }}</small></td><td>{{ e.email }}<small class="cell-sub">{{ e.actor }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.target }}</code></td><td>{{ e.detail }}</td></tr>
+    {% else %}<tr><td colspan="5" class="empty">No events{% if !action.is_empty() || !who.is_empty() %} for this filter{% endif %}.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

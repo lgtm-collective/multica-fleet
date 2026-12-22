@@ -1,0 +1,230 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [fleet.multica-community.github.io]
+    resources: [accounts, machines, machineprofiles]
+    verbs: [get, list, watch, patch, update, delete]
+  # MCP servers, shared model providers and shared skill sets are declarative (kubectl / GitOps);
+  # the controller resolves agent profiles and shared skills from them
+  - apiGroups: [fleet.multica-community.github.io]
+    resources: [mcpservers, pisharedproviders, sharedskillsets, sharedagentprofiles, sharedusergroups]
+    verbs: [get, list, watch]
+  - apiGroups: [fleet.multica-community.github.io]
+    resources: [sharedskillsets/status]
+    verbs: [get, patch, update]
+  - apiGroups: [fleet.multica-community.github.io]
+    resources: [accounts/status, machines/status, machineprofiles/status, accounts/finalizers, machines/finalizers]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [namespaces, secrets, serviceaccounts, services, resourcequotas, configmaps]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, patch, delete]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: ["", events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+  {{- if .Values.backup.forgetOnDelete }}
+  # forget Jobs (backup.forgetOnDelete)
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, patch, update, delete]
+  {{- end }}
+  {{- with .Values.backup.rbacRules }}
+  # backup objects (backup.objects)
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-controller
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  replicas: 1
+  strategy: {type: Recreate}    # one active reconciler (no leader election yet)
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: controller
+  template:
+    metadata:
+      labels: {{- include "fleet.labels" . | nindent 8 }}
+        app.kubernetes.io/component: controller
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: controller
+          image: "{{ .Values.controller.image.repository }}:{{ .Values.controller.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.controller.image.pullPolicy }}
+          envFrom:
+            - configMapRef: {name: {{ .Release.Name }}-config}
+          env:
+            - {name: RUST_LOG, value: {{ .Values.controller.logLevel | quote }}}
+            - {name: FLEET_AGENT_KEY_FILE, value: /etc/fleet/agent-key/key}
+            {{- with .Values.caBundle.configMap }}
+            - {name: SSL_CERT_FILE, value: /etc/fleet/ca/{{ $.Values.caBundle.key }}}
+            {{- end }}
+            {{- with .Values.controller.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: metrics, containerPort: {{ .Values.controller.metricsPort }}}
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 10
+          # fails when a reconcile loop stopped or has not run for minutes although it has objects
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3
+          volumeMounts:
+            - {name: agent-key, mountPath: /etc/fleet/agent-key, readOnly: true}
+            {{- if .Values.caBundle.configMap }}
+            - {name: ca-bundle, mountPath: /etc/fleet/ca, readOnly: true}
+            {{- end }}
+            {{- with .Values.controller.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.controller.resources | nindent 12 }}
+      volumes:
+        - name: agent-key
+          secret: {secretName: {{ .Release.Name }}-agent-key}
+        {{- with .Values.caBundle.configMap }}
+        - name: ca-bundle
+          configMap: {name: {{ . }}}
+        {{- end }}
+        {{- with .Values.controller.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- $m := .Values.controller.metrics }}
+{{- if or $m.service $m.serviceMonitor.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-controller-metrics
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: controller
+  ports:
+    - {name: metrics, port: {{ .Values.controller.metricsPort }}, targetPort: metrics}
+{{- end }}
+{{- if $m.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    {{- with $m.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: controller
+  endpoints:
+    - {port: metrics, path: /metrics, interval: {{ $m.serviceMonitor.interval }}}
+{{- end }}
+{{- if $m.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    {{- with $m.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: multica-fleet
+      rules:
+        - alert: FleetMachineFailed
+          expr: fleet_machine_phase{phase="Failed"} == 1
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "Machine {{`{{ $labels.namespace }}/{{ $labels.machine }}`}} is Failed"
+            description: "kubectl -n {{`{{ $labels.namespace }}`}} describe machine {{`{{ $labels.machine }}`}}"
+        - alert: FleetMachineDeletionStuck
+          expr: fleet_machine_deleting_seconds > 1800
+          labels: {severity: warning}
+          annotations:
+            summary: "Deleting machine {{`{{ $labels.namespace }}/{{ $labels.machine }}`}} for over 30 minutes"
+            description: "Usually agents still bound to its runtimes (condition Deleting/AgentsBound)."
+        - alert: FleetMachineUpdateWaiting
+          expr: fleet_machine_update_waiting_seconds > 2 * 6 * 3600
+          labels: {severity: info}
+          annotations:
+            summary: "Update of {{`{{ $labels.namespace }}/{{ $labels.machine }}`}} waits for over 12 hours"
+        - alert: FleetReconcileErrors
+          expr: increase(fleet_reconcile_errors_total[15m]) > 5
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "multica-fleet {{`{{ $labels.controller }}`}} reconciles keep failing"
+            description: "kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }}-controller"
+        - alert: FleetBackupObjectsFailing
+          expr: increase(fleet_backup_objects_failed_total[30m]) > 0
+          for: 30m
+          labels: {severity: warning}
+          annotations:
+            summary: "multica-fleet cannot apply backup objects (backup.objects / backup.rbacRules)"
+        - alert: FleetBackupStale
+          expr: time() - fleet_backup_last_success_timestamp > {{ $m.prometheusRule.backupStaleSeconds | default 43200 }}
+          for: 30m
+          labels: {severity: warning}
+          annotations:
+            summary: "No successful backup of {{`{{ $labels.namespace }}/{{ $labels.machine }}`}} {{`{{ $labels.volume }}`}} for too long"
+            description: "kubectl -n {{`{{ $labels.namespace }}`}} describe replicationsource {{`{{ $labels.machine }}-{{ $labels.volume }}`}} (mover logs, egress to S3)"
+{{- end }}

@@ -1,0 +1,14 @@
+<div class="activity-head">
+  <span class="state state-{{ activity.state }}">{{ activity.state }}</span>
+  <span class="activity-what">{{ activity.what }}</span>
+  {% if !activity.when.is_empty() %}<span class="hint">{{ activity.when }}</span>{% endif %}
+  {% if !status.is_empty() %}<span class="tag">{{ status }}</span>{% endif %}
+</div>
+{% if let Some(e) = error %}<p class="error">{{ e }}</p>{% endif %}
+{% if steps.is_empty() %}<p class="hint">Nothing to show yet.</p>{% else %}
+<ol class="steps">
+{% for s in steps %}
+  <li class="step step-{{ s.kind }}">{% if !s.label.is_empty() %}<span class="step-label">{{ s.label }}</span>{% endif %}<span class="step-body">{{ s.body }}</span></li>
+{% endfor %}
+</ol>
+{% endif %}

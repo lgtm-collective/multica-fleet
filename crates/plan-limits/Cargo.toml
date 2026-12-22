@@ -1,0 +1,17 @@
+[package]
+name = "plan-limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time = { version = "0.3.55", features = ["parsing"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio.workspace = true
+wiremock.workspace = true

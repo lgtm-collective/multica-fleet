@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}User groups · {{ crate::app_name() }}{% endblock %}
+{% block page %}groups{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+
+{% macro group_form(g, editing, csrf) %}
+<form method="post" action="/groups" class="modal-card">
+  <header class="modal-head">
+    <h2>{% if editing %}Edit group <code>{{ g.name }}</code>{% else %}New group{% endif %}</h2>
+    <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+  </header>
+  <div class="modal-body stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if editing %}<input type="hidden" name="editing" value="1"><input type="hidden" name="name" value="{{ g.name }}">{% else %}
+    <label>Group name <small>letters, numbers, <code>-</code>, <code>_</code> and <code>.</code>; offered on the Agents page as <code>user-&lt;name&gt;</code></small>
+      <input name="name" value="{{ g.name }}" required maxlength="59" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"></label>{% endif %}
+    <label>Description <small>optional</small><input name="description" value="{{ g.description }}" maxlength="200"></label>
+    <label>Members <small>Multica users by email, one per line; they must be members of the agent's workspace</small>
+      <textarea name="members" rows="6" placeholder="alice@example.com&#10;bob@example.com">{{ g.members_text }}</textarea></label>
+  </div>
+  <footer class="modal-foot">
+    <button type="button" class="secondary" data-close-dialog>Cancel</button>
+    <button type="submit">{% if editing %}Save{% else %}Create{% endif %}</button>
+  </footer>
+</form>
+{% endmacro %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>User groups</h1>
+    <p>Groups of Multica users you can share an agent with. On the <a href="/agents">Agents</a> page an agent is private or shared with one group;
+    the group's members can then assign work to it in Multica. Only you see your own groups (named <code>user-…</code>).</p>
+  </div>
+  <div class="actions"><button type="button" data-open-dialog="group-new">+ New group</button></div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+
+<section class="card">
+  <div class="card-header"><h2>Your groups</h2><span class="count">{{ groups.len() }}</span></div>
+  {% if groups.is_empty() %}
+  <div class="empty-state"><h3>No groups yet</h3><p>Create a group with the emails of the Multica users who should be able to use your agents.</p></div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Description</th><th>Members</th><th>Agents</th><th></th></tr></thead>
+    <tbody>
+    {% for g in groups %}
+      <tr>
+        <td><strong>{{ g.full }}</strong></td>
+        <td>{{ g.description }}</td>
+        <td>{% for m in g.members %}<span class="tag">{{ m }}</span> {% else %}<span class="hint">nobody</span>{% endfor %}</td>
+        <td>{{ g.agents }}</td>
+        <td class="actions end">
+          <button type="button" class="secondary" data-open-dialog="group-edit-{{ g.name }}">Edit</button>
+          <form method="post" action="/groups/{{ g.name }}/delete" data-confirm="Delete group {{ g.full }}? Agents shared with it become private."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+          <dialog id="group-edit-{{ g.name }}" class="modal">{% call group_form(g, true, user.csrf) %}{% endcall %}</dialog>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header"><h2>Shared groups</h2><span class="count">{{ system.len() }}</span></div>
+  <div class="card-body"><p class="hint">Configured by the admins (read-only).{% if user.admin %} As an admin you see all of them; {% else %} Only the ones available to you are shown. {% endif %}</p></div>
+  {% if system.is_empty() %}
+  <div class="empty-state"><h3>None available</h3></div>
+  {% else %}
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Description</th><th>Members</th><th>Groups</th><th>Available to you</th></tr></thead>
+    <tbody>
+    {% for s in system %}
+      <tr>
+        <td><strong>{{ s.name }}</strong></td>
+        <td>{{ s.description }}</td>
+        <td>{% for m in s.members %}<span class="tag">{{ m }}</span> {% else %}<span class="hint">nobody</span>{% endfor %}</td>
+        <td>{% for g in s.groups %}<span class="tag">{{ g }}</span> {% else %}<span class="hint">everyone</span>{% endfor %}</td>
+        <td>{% if s.available %}<span class="badge ok">yes</span>{% else %}{% match s.valid %}{% when Err with (e) %}<span class="badge bad" title="{{ e }}">invalid</span>{% when Ok with (_v) %}<span class="badge idle">no</span>{% endmatch %}{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+
+<dialog id="group-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% call group_form(form, false, user.csrf) %}{% endcall %}</dialog>
+{% if error.is_some() && editing %}<dialog id="group-retry" class="modal" data-open-on-load>{% call group_form(form, true, user.csrf) %}{% endcall %}</dialog>{% endif %}
+{% endblock %}

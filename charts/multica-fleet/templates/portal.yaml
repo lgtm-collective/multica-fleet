@@ -1,0 +1,280 @@
+{{- $p := .Values.portal }}
+{{- if not $p.url }}{{ fail "portal.url is required" }}{{ end }}
+{{- if not $p.providers }}{{ fail "portal.providers needs at least one OIDC provider" }}{{ end }}
+{{- $name := printf "%s-portal" .Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+---
+# Cluster-wide: the CRDs, nodes (capacity view) and the log subresource of machine pods. No
+# Secrets, pod objects or exec outside fleet-system.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [fleet.multica-community.github.io]
+    resources: [accounts, machines]
+    verbs: [get, list, watch, create, patch, update, delete]
+  # profiles are declarative (kubectl / GitOps); the portal only shows them
+  - apiGroups: [fleet.multica-community.github.io]
+    resources: [machineprofiles, mcpservers, pisharedproviders, sharedskillsets, sharedagentprofiles, sharedusergroups]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+  # Machine log tab/download: the portal reads only <machine>-0 in the caller's own account
+  # namespace (enforced by its handlers, like machines and kept volumes).
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  # Kept volumes of deleted machines ("Kept volumes" on the machines page, delete now). The portal
+  # only ever touches PVCs labelled fleet.multica-community.github.io/released=true in the caller's
+  # own account namespace; RBAC cannot restrict a cluster role to a label.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
+---
+# Secrets and ConfigMaps only in its own namespace: Multica keys, tokens, env profiles, OIDC client
+# secrets, the resolved shared skillset cache. The machine image prefetch DaemonSet (Admin page)
+# lives there too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    # one DaemonSet per machine image (machine-image-prefetch-<hash>), so no resourceNames
+    verbs: [get, list, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-providers
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+data:
+  providers.yaml: |
+    {{- dict "providers" $p.providers | toYaml | nindent 4 }}
+---
+{{- /* Session cookie key: generated once, kept on upgrades. Rotating it logs everyone out. */}}
+{{- $sk := printf "%s-session-key" $name }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $sk }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $sk }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+  annotations: {helm.sh/resource-policy: keep}
+type: Opaque
+data:
+  {{- if and $existing $existing.data (index $existing.data "key") }}
+  key: {{ index $existing.data "key" }}
+  {{- else }}
+  key: {{ randAlphaNum 96 | b64enc }}
+  {{- end }}
+{{- if $p.auditLog.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-audit
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $p.auditLog.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: {requests: {storage: {{ $p.auditLog.size }}}}
+{{- end }}
+{{- if $p.skills.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-skills
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $p.skills.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: {requests: {storage: {{ $p.skills.size }}}}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+    app.kubernetes.io/component: portal
+spec:
+  replicas: 1
+  strategy: {type: Recreate}    # audit log on a ReadWriteOnce volume
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: portal
+  template:
+    metadata:
+      labels: {{- include "fleet.labels" . | nindent 8 }}
+        app.kubernetes.io/component: portal
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/providers: {{ toYaml $p.providers | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: portal
+          image: "{{ $p.image.repository }}:{{ $p.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ $p.image.pullPolicy }}
+          envFrom:
+            - configMapRef: {name: {{ .Release.Name }}-config}
+          env:
+            - {name: RUST_LOG, value: {{ $p.logLevel | quote }}}
+            - {name: FLEET_PORTAL_URL, value: {{ $p.url | trimSuffix "/" | quote }}}
+            - {name: FLEET_PORTAL_LISTEN, value: "0.0.0.0:8080"}
+            - {name: FLEET_PORTAL_SESSION_TTL, value: {{ $p.sessionTTL | quote }}}
+            - {name: FLEET_PORTAL_OIDC_PROVIDERS_FILE, value: /etc/fleet/providers/providers.yaml}
+            - {name: FLEET_PORTAL_SESSION_KEY_FILE, value: /etc/fleet/session-key/key}
+            - {name: FLEET_AGENT_KEY_FILE, value: /etc/fleet/agent-key/key}
+            {{- if $p.auditLog.enabled }}
+            - {name: FLEET_PORTAL_AUDIT_DIR, value: /var/lib/multica-fleet/audit}
+            {{- end }}
+            {{- if $p.skills.enabled }}
+            - {name: FLEET_PORTAL_SKILLS_DIR, value: /var/lib/multica-fleet/skills}
+            {{- end }}
+            {{- with .Values.caBundle.configMap }}
+            - {name: SSL_CERT_FILE, value: /etc/fleet/ca/{{ $.Values.caBundle.key }}}
+            {{- end }}
+            {{- with .Values.portal.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+          volumeMounts:
+            - {name: providers, mountPath: /etc/fleet/providers, readOnly: true}
+            - {name: session-key, mountPath: /etc/fleet/session-key, readOnly: true}
+            - {name: agent-key, mountPath: /etc/fleet/agent-key, readOnly: true}
+            {{- if $p.auditLog.enabled }}
+            - {name: audit, mountPath: /var/lib/multica-fleet/audit}
+            {{- end }}
+            {{- if $p.skills.enabled }}
+            - {name: skills, mountPath: /var/lib/multica-fleet/skills}
+            {{- end }}
+            {{- if .Values.caBundle.configMap }}
+            - {name: ca-bundle, mountPath: /etc/fleet/ca, readOnly: true}
+            {{- end }}
+            {{- with .Values.portal.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml $p.resources | nindent 12 }}
+      volumes:
+        - name: providers
+          configMap: {name: {{ $name }}-providers}
+        - name: session-key
+          secret: {secretName: {{ $name }}-session-key}
+        - name: agent-key
+          secret: {secretName: {{ .Release.Name }}-agent-key}
+        {{- if $p.auditLog.enabled }}
+        - name: audit
+          persistentVolumeClaim: {claimName: {{ $name }}-audit}
+        {{- end }}
+        {{- if $p.skills.enabled }}
+        - name: skills
+          persistentVolumeClaim: {claimName: {{ $name }}-skills}
+        {{- end }}
+        {{- with .Values.caBundle.configMap }}
+        - name: ca-bundle
+          configMap: {name: {{ . }}}
+        {{- end }}
+        {{- with .Values.portal.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: portal
+  ports:
+    - {name: http, port: {{ $p.service.port }}, targetPort: http}
+{{- if $p.ingress.enabled }}
+{{- $host := $p.ingress.host | default (regexReplaceAll "^https?://([^/:]+).*$" $p.url "${1}") }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+  {{- with $p.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $p.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $p.ingress.tlsSecretName }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: {{ $name }}, port: {name: http}}
+{{- end }}

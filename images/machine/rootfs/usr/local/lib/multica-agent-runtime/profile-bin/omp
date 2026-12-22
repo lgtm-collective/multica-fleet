@@ -1,0 +1,6 @@
+#!/bin/sh
+# MULTICA_OMP_PATH target: applies the env profiles of the task's agent (MULTICA_AGENT_ID → agents.map; agent-env-profile),
+# then execs ENV_PROFILE_NEXT_OMP (the cold-resume guard, the sandbox shim or the real omp).
+# Probes without an agent also go through the shim: agent-env-profile adds the shared provider keys
+# of this account (for model discovery) to the sandbox environment.
+exec /usr/local/bin/agent-env-profile omp "$@"

@@ -1,0 +1,7 @@
+#!/bin/sh
+# MULTICA_CLAUDE_PATH target: cold-resume guard for Claude Code (fleet-agent cold-resume).
+if [ -n "${COLD_RESUME_NEXT_CLAUDE:-}" ]; then
+  export COLD_RESUME_NEXT="${COLD_RESUME_NEXT_CLAUDE}"
+fi
+export COLD_RESUME_CLI=claude
+exec /usr/local/bin/fleet-agent cold-resume "$@"

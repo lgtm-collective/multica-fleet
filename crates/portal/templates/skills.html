@@ -1,0 +1,176 @@
+{% extends "base.html" %}
+{% block title %}Skills · {{ crate::app_name() }}{% endblock %}
+{% block page %}skills{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block main_class %} content-wide{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Skills</h1>
+    <p>Your skill sets are folders of markdown skills; in agent profiles your own sets are offered as <code>user-&lt;name&gt;</code>. The shared tab lists the admin-defined sets for your groups (read-only). Tick the sets an agent should get in its <a href="/agent-profiles">agent profiles</a>.</p>
+  </div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+{% if let Some(n) = notice %}<div class="alert alert-ok" role="status"><p>{{ n }}</p></div>{% endif %}
+
+<nav class="tabs" role="tablist" aria-label="Skill sets">
+  <a href="/skills" role="tab" data-tab="mine" class="{% if tab.as_str() == "mine" %}active{% endif %}"{% if tab.as_str() == "mine" %} aria-selected="true"{% endif %}>Your skill sets<span class="count">{{ sets.len() }}</span></a>
+  <a href="/skills?tab=shared" role="tab" data-tab="shared" class="{% if tab.as_str() == "shared" %}active{% endif %}"{% if tab.as_str() == "shared" %} aria-selected="true"{% endif %}>Shared skill sets<span class="count">{{ shared.len() }}</span></a>
+</nav>
+
+{% if tab.as_str() == "shared" %}
+<div class="skills" data-skills data-mode="shared" data-set="{{ open_set }}" data-skill="{{ open_skill }}">
+  <aside class="skills-tree card" aria-label="Shared skill sets">
+    <div class="tree-head">
+      <span class="tree-title">Shared</span>
+      <span class="tree-tools"><span class="tag">read-only</span></span>
+    </div>
+    <div class="tree-body" role="tree">
+    {% if shared.is_empty() %}<p class="hint skills-empty">No shared skill sets are available to your groups yet.</p>{% endif %}
+    {% for s in shared %}
+    <details class="tree-set" data-set-name="{{ s.name }}"{% if s.name == open_set.as_str() %} open{% endif %}>
+      <summary role="treeitem" title="{{ s.description }}{% if let Some(src) = s.source %} · {{ src.url }} · {{ src.status }}{% endif %}">
+        <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+        <svg class="ico ico-folder" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>
+        <span class="tree-label">{{ s.name }}</span>
+        {% if s.source.is_some() %}<span class="tag" title="Git-backed skill set">git</span>{% endif %}
+        <span class="tree-count">{{ s.skills.len() }}</span>
+        <span class="tree-actions">
+          {% if let Some(src) = s.source %}{% if src.failed %}<span class="badge bad" title="{{ src.status }}">sync failed</span>{% else if src.synced %}<span class="badge ok" title="{{ src.status }}">synced</span>{% else %}<span class="badge idle" title="{{ src.status }}">pending</span>{% endif %}{% endif %}
+          {% if !s.available && user.admin %}{% match s.valid %}{% when Err with (e) %}<span class="badge bad" title="{{ e }}">invalid</span>{% when Ok with (_v) %}<span class="badge idle">not for your groups</span>{% endmatch %}{% endif %}
+          <a class="icon-btn" href="/skills/shared/sets/{{ s.name }}/download" download title="Download {{ s.name }} as ZIP" aria-label="Download {{ s.name }} as ZIP"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11"/></svg></a>
+        </span>
+      </summary>
+      <ul class="tree-children" role="group">
+        {% for k in s.skills %}
+        <li><a href="/skills?tab=shared&amp;set={{ s.name }}&amp;skill={{ k.name }}" role="treeitem" data-skill-link data-set="{{ s.name }}" data-skill="{{ k.name }}"{% if s.name == open_set.as_str() %}{% if k.name == open_skill.as_str() %} class="active" aria-current="true"{% endif %}{% endif %}><svg class="ico ico-file" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5zM9 1.5v4h4"/></svg><span class="tree-label">{{ k.name }}</span></a></li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endfor %}
+    </div>
+  </aside>
+
+  <div class="skills-resizer" data-skills-resizer role="separator" aria-orientation="vertical" aria-label="Resize explorer" tabindex="0"></div>
+  <section class="skills-main card">
+    <div class="skills-empty-main" data-skills-empty{% if !open_skill.is_empty() %} hidden{% endif %}>
+      <h3>Pick a shared skill</h3>
+      <p class="hint">Shared skill sets are defined by the admins as <code>SharedSkillset</code> resources and cannot be edited here. Pick one in an <a href="/agent-profiles">agent profile</a> to give it to agents.</p>
+    </div>
+    <div class="skills-editor" data-skills-editor{% if open_skill.is_empty() %} hidden{% endif %}>
+      <div class="skills-bar">
+        <strong data-skills-title>{{ open_set }} / {{ open_skill }}</strong>
+        <span class="tag">shared · read-only</span>
+        {% if !open_description.is_empty() %}<span class="hint">{{ open_description }}</span>{% endif %}
+        {% if let Some(src) = open_source %}<span class="hint" title="{{ src.url }}">git · {{ src.status }}</span>{% endif %}
+        <span class="skills-bar-actions">
+          <a class="button secondary" href="/skills/shared/sets/{{ open_set }}/download" download>Download ZIP</a>
+        </span>
+      </div>
+      <div class="skills-panes">
+        <div class="skills-source"><pre class="skills-readonly-source" data-skills-shared-source>{{ open_content }}</pre></div>
+        <div class="skills-preview markdown" data-skills-shared-preview></div>
+      </div>
+    </div>
+  </section>
+</div>
+{% else %}
+<div class="skills" data-skills data-mode="mine" data-csrf="{{ user.csrf }}" data-set="{{ open_set }}" data-skill="{{ open_skill }}">
+  <aside class="skills-tree card" aria-label="Skill explorer">
+    <div class="tree-head">
+      <span class="tree-title">Explorer</span>
+      <span class="tree-tools">
+        <button type="button" class="icon-btn" data-tree-new-set title="New skill set" aria-label="New skill set"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM8 6.5v4M6 8.5h4"/></svg></button>
+        <button type="button" class="icon-btn" data-tree-new-skill title="New skill in the selected set" aria-label="New skill in the selected set"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5zM9 1.5v4h4M8 8v4M6 10h4"/></svg></button>
+        <button type="button" class="icon-btn" data-tree-upload title="Upload skill file or folder" aria-label="Upload skill file or folder"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.5V2.5M5 5.5l3-3 3 3M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg></button>
+        <button type="button" class="icon-btn" data-tree-collapse title="Collapse all" aria-label="Collapse all"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 8h10M3 12.5h10M5.5 6l2.5-2 2.5 2M5.5 10l2.5 2 2.5-2"/></svg></button>
+      </span>
+    </div>
+    <div class="tree-body" role="tree">
+    {% if sets.is_empty() %}<p class="hint skills-empty" data-tree-empty>No skill sets yet. Use the folder button above to create one, e.g. <code>devops</code>.</p>{% endif %}
+    {% for s in sets %}
+    <details class="tree-set" data-set-name="{{ s.name }}"{% if s.name == open_set.as_str() %} open{% endif %}>
+      <summary role="treeitem">
+        <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+        <svg class="ico ico-folder" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>
+        <span class="tree-label">user-{{ s.name }}</span>
+        <span class="tree-count">{{ s.skills.len() }}</span>
+        <span class="tree-actions">
+          <button type="button" class="icon-btn" data-tree-add title="New skill in user-{{ s.name }}" aria-label="New skill in user-{{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+          <button type="button" class="icon-btn" data-tree-rename title="Rename user-{{ s.name }}" aria-label="Rename user-{{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5v-2.8l7.7-7.7 2.8 2.8-7.7 7.7zM9 4.3l2.8 2.8"/></svg></button>
+          <a class="icon-btn" href="/skills/sets/{{ s.name }}/download" download title="Download user-{{ s.name }} as ZIP" aria-label="Download user-{{ s.name }} as ZIP"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11"/></svg></a>
+          <button type="button" class="icon-btn danger" data-tree-delete title="Delete user-{{ s.name }}" aria-label="Delete user-{{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v4M9 7v4"/></svg></button>
+        </span>
+      </summary>
+      <ul class="tree-children" role="group">
+        {% for k in s.skills %}
+        <li><a href="/skills?set={{ s.name }}&amp;skill={{ k }}" role="treeitem" data-skill-link data-set="{{ s.name }}" data-skill="{{ k }}"{% if s.name == open_set.as_str() %}{% if k.as_str() == open_skill.as_str() %} class="active" aria-current="true"{% endif %}{% endif %}><svg class="ico ico-file" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5zM9 1.5v4h4"/></svg><span class="tree-label">{{ k }}</span></a></li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endfor %}
+    </div>
+    <template data-tree-form-tpl>
+      <form method="post" class="tree-input-row">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input name="name" required maxlength="59" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" autocomplete="off" spellcheck="false" title="Letters, digits, _ . and - (must start with a letter or digit; at most 59 characters, shown as user-&lt;name&gt;)">
+      </form>
+    </template>
+    <template data-tree-post-tpl>
+      <form method="post" hidden><input type="hidden" name="csrf" value="{{ user.csrf }}"></form>
+    </template>
+  </aside>
+
+  <div class="skills-resizer" data-skills-resizer role="separator" aria-orientation="vertical" aria-label="Resize explorer" tabindex="0"></div>
+  <section class="skills-main card">
+    <div class="skills-empty-main" data-skills-empty{% if !open_skill.is_empty() %} hidden{% endif %}>
+      <h3>Pick or create a skill</h3>
+      <p class="hint">Skills are markdown files; a <code>name</code> and <code>description</code> in the front matter tell the agent when to use one.</p>
+    </div>
+    <div class="skills-editor" data-skills-editor{% if open_skill.is_empty() %} hidden{% endif %}>
+      <div class="skills-bar">
+        <strong data-skills-title>user-{{ open_set }} / {{ open_skill }}</strong>
+        <span class="hint" data-skills-status></span>
+        <span class="skills-bar-actions">
+          <button type="button" data-skills-save disabled>Save</button>
+          <form method="post" action="/skills/sets/{{ open_set }}/skills/{{ open_skill }}/delete" data-confirm="Delete this skill?">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <button type="submit" class="secondary danger">Delete</button>
+          </form>
+        </span>
+      </div>
+      <div class="skills-panes">
+        <div class="skills-source" data-skills-source></div>
+        <div class="skills-preview markdown" data-skills-preview></div>
+      </div>
+    </div>
+  </section>
+</div>
+<dialog id="skills-upload" class="modal">
+  <form method="post" action="/skills/upload" enctype="multipart/form-data" class="modal-card" data-skill-upload-form>
+    <header class="modal-head">
+      <h2>Upload skills</h2>
+      <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+    </header>
+    <div class="modal-body stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Skill set <small>uploads go into this set</small>
+        <select name="set" data-upload-set>
+          {% for s in sets %}<option value="{{ s.name }}"{% if s.name == open_set.as_str() %} selected{% endif %}>user-{{ s.name }}</option>{% endfor %}
+          <option value="">New set from ZIP</option>
+        </select>
+      </label>
+      {% if sets.is_empty() %}<p class="hint">Create a skill set first (the folder button in the explorer), or upload a skill set ZIP to create one.</p>{% endif %}
+      <label>Markdown files or ZIP <small>one skill per .md file, or a skill set ZIP</small><input type="file" name="files" accept=".md,.markdown,.zip,text/markdown,application/zip" multiple></label>
+      <label>Folder <small>a folder of .md skills, or a skill folder with SKILL.md</small><input type="file" name="files" webkitdirectory></label>
+    </div>
+    <footer class="modal-foot">
+      <button type="button" class="secondary" data-close-dialog>Cancel</button>
+      <button type="submit">Upload</button>
+    </footer>
+  </form>
+</dialog>
+{% endif %}
+<script src="/static/skills-editor.js?v={{ crate::asset_version() }}" defer></script>
+<script src="/static/skills.js?v={{ crate::asset_version() }}" defer></script>
+{% endblock %}

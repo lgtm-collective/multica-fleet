@@ -1,0 +1,26 @@
+{% for r in rows %}
+<tr>
+  <td><a class="cell-title" href="/machines/{{ r.name }}">{{ r.display_name }}</a><small class="cell-sub"><code>{{ r.name }}</code></small></td>
+  <td><span class="phase phase-{{ r.phase }}">{{ r.phase }}</span>{% if let Some(p) = r.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}</td>
+  <td>{% if r.node.is_empty() %}<span class="hint">–</span>{% else %}<code>{{ r.node }}</code>{% endif %}</td>
+  <td>{% if r.tasks.is_empty() %}<span class="hint">–</span>{% else %}{{ r.tasks }}{% endif %}</td>
+  <td><span class="tag">{{ r.profile }}</span><small class="cell-sub">{{ r.resources }}</small></td>
+  <td>{% for c in r.pending %}<span class="tag">{{ c }}</span> {% endfor %}</td>
+  <td>
+    <div class="actions end">
+    <a class="button secondary" href="/machines/{{ r.name }}/edit">Edit</a>
+    <form method="post" action="/machines/{{ r.name }}/{% if r.paused %}resume{% else %}pause{% endif %}">
+      <input type="hidden" name="csrf" value="{{ token }}">
+      <button type="submit" class="secondary">{% if r.paused %}Resume{% else %}Pause{% endif %}</button>
+    </form>
+    {% if !r.paused %}<form method="post" action="/machines/{{ r.name }}/restart" data-confirm="Restart {{ r.name }}? Running tasks get the drain grace period, then the machine starts again.">
+      <input type="hidden" name="csrf" value="{{ token }}">
+      <button type="submit" class="secondary">Restart</button>
+    </form>{% endif %}
+    <a href="/machines/{{ r.name }}/delete" class="button secondary danger">Delete</a>
+    </div>
+  </td>
+</tr>
+{% else %}
+<tr><td colspan="7" class="empty"><strong>No machines yet.</strong><br>Create one to give Multica a runtime of your own.</td></tr>
+{% endfor %}

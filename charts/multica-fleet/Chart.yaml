@@ -1,0 +1,7 @@
+apiVersion: v2
+name: multica-fleet
+description: Per-user Multica machines on Kubernetes (controller, portal, CRDs)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/lgtm-collective/multica-fleet

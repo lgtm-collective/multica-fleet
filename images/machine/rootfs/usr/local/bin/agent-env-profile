@@ -1,0 +1,4 @@
+#!/bin/sh
+# MULTICA_*_PATH target: applies env profiles and MCP servers (fleet-agent env-profile), then
+# execs ENV_PROFILE_NEXT_<CLI> (the cold-resume guard, the sandbox shim or the real CLI).
+exec /usr/local/bin/fleet-agent env-profile "$@"

@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Machine profiles · {{ crate::app_name() }}{% endblock %}
+{% block page %}profiles{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Machine profiles</h1>
+    <p>What a machine runs: image, VM runtime class, Docker, CLIs, parallel tasks, CPU, memory, volume sizes and placement. Profiles are managed by the
+    admins as <code>MachineProfile</code> resources in <code>fleet-system</code> (kubectl / GitOps) and are read-only here.
+    Pick one per machine in its settings.</p>
+  </div>
+</div>
+
+{% for p in profiles %}
+<section class="card">
+  <div class="card-header">
+    <div><h2><code>{{ p.name }}</code></h2>{% if !p.description.is_empty() %}<p class="hint">{{ p.description }}</p>{% endif %}</div>
+    <div class="actions">
+      {% match p.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad" title="{{ e }}">invalid</span>{% endmatch %}
+    </div>
+  </div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>Image</dt><dd><code>{{ p.image }}</code></dd>
+      <dt>Runtime class</dt><dd><code>{{ p.runtime_class }}</code></dd>
+      <dt>Docker</dt><dd>{% if p.docker %}<span class="badge ok">rootful dockerd</span>{% else %}<span class="badge idle">off</span>{% endif %}</dd>
+      <dt>Egress</dt><dd>{% if p.egress.is_empty() %}<span class="hint">allow all</span>{% else %}{% for n in p.egress %}<span class="tag">{{ n }}</span> {% endfor %}{% endif %}</dd>
+      <dt>CLIs</dt><dd>{% for c in p.clis %}<span class="tag">{{ c }}</span> {% else %}<span class="hint">all of the image</span>{% endfor %}</dd>
+      <dt>Parallel tasks</dt><dd>{{ p.max_concurrent_tasks }}</dd>
+      <dt>Resources</dt><dd>{{ p.resources }}</dd>
+      <dt>Volumes</dt><dd>{{ p.storage }} <small class="hint">(grow only)</small></dd>
+      {% if !p.env.is_empty() %}<dt>Environment</dt><dd>{% for k in p.env %}<span class="tag">{{ k }}</span> {% endfor %}</dd>{% endif %}
+      {% if !p.placement.is_empty() %}<dt>Placement</dt><dd>{% for k in p.placement %}<span class="tag">{{ k }}</span> {% endfor %}</dd>{% endif %}
+      {% match p.valid %}{% when Ok with (_v) %}{% when Err with (e) %}<dt>Problem</dt><dd class="error">{{ e }}</dd>{% endmatch %}
+    </dl>
+  </div>
+</section>
+{% else %}
+<section class="card">
+  <div class="empty-state">
+    <h3>No machine profiles yet</h3>
+    <p>Machines need at least one. {% if user.admin %}As an admin, apply a <code>MachineProfile</code> to <code>fleet-system</code> (see <code>docs/operations.md</code>).{% else %}Ask an admin to add one.{% endif %}</p>
+  </div>
+</section>
+{% endfor %}
+{% endblock %}

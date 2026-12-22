@@ -1,0 +1,1180 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: accounts.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: Account
+    plural: accounts
+    shortNames:
+    - fa
+    singular: account
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.owner.email
+      name: Email
+      type: string
+    - jsonPath: .status.namespace
+      name: Namespace
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AccountSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              blocked:
+                description: |-
+                  Admin only. `true`: the account is blocked: all its machines are stopped and the portal
+                  refuses access (see `docs/portal.md`).
+                type: boolean
+              blockedReason:
+                description: Admin only. Why the account was blocked (shown on the admin page and the blocked page).
+                nullable: true
+                type: string
+              forceStop:
+                description: 'Admin only. With `blocked`: skip the graceful drain and stop the machines immediately.'
+                type: boolean
+              limits:
+                description: 'Admin only. Empty: installation defaults (`FLEET_DEFAULT_*`).'
+                nullable: true
+                properties:
+                  maxMachines:
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                type: object
+              multica:
+                description: Link to the user's Multica identity.
+                properties:
+                  keySecretRef:
+                    description: 'Secret (in `fleet-system`) with key `token`: the personal access key.'
+                    properties:
+                      name:
+                        type: string
+                      namespace:
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  userID:
+                    description: Multica user id from `GET /api/me`.
+                    type: string
+                required:
+                - keySecretRef
+                - userID
+                type: object
+              owner:
+                description: 'Login identity: `(issuer, subject)` is the key; email is for display and the email check.'
+                properties:
+                  email:
+                    nullable: true
+                    type: string
+                  groups:
+                    description: |-
+                      OIDC groups at the last login (written by the portal); decide which `McpServer`s the
+                      account's agent profiles may use.
+                    items:
+                      type: string
+                    type: array
+                  issuer:
+                    type: string
+                  subject:
+                    type: string
+                required:
+                - issuer
+                - subject
+                type: object
+              retention:
+                description: Set by the user, clamped to the admin limits.
+                nullable: true
+                properties:
+                  taskDirs:
+                    description: Durations like `14d`, `12h`, `30m`; passed to the daemon's `MULTICA_GC_*` settings.
+                    nullable: true
+                    properties:
+                      artifacts:
+                        nullable: true
+                        type: string
+                      completed:
+                        nullable: true
+                        type: string
+                      idleChat:
+                        nullable: true
+                        type: string
+                    type: object
+                  volumes:
+                    description: |-
+                      How long kept volumes (`storage-reclaim-policy: Retain`) survive a deleted machine; empty =
+                      `FLEET_RETENTION_VOLUMES`.
+                    nullable: true
+                    type: string
+                type: object
+              shell:
+                description: 'Admin only. Empty: `FLEET_SHELL_USERS` / `FLEET_SHELL_ADMINS`.'
+                nullable: true
+                properties:
+                  enabled:
+                    nullable: true
+                    type: boolean
+                type: object
+            required:
+            - multica
+            - owner
+            type: object
+          status:
+            nullable: true
+            properties:
+              conditions:
+                items:
+                  description: Status condition (subset of `metav1.Condition`).
+                  properties:
+                    lastTransitionTime:
+                      description: RFC 3339 time of the last status change
+                      nullable: true
+                      type: string
+                    message:
+                      nullable: true
+                      type: string
+                    reason:
+                      nullable: true
+                      type: string
+                    status:
+                      description: '`True`, `False` or `Unknown`'
+                      type: string
+                    type:
+                      description: e.g. `Ready`
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              namespace:
+                nullable: true
+                type: string
+              observedGeneration:
+                format: int64
+                nullable: true
+                type: integer
+            type: object
+        required:
+        - spec
+        title: Account
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machines.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: Machine
+    plural: machines
+    shortNames:
+    - fm
+    singular: machine
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.activeTasks
+      name: Tasks
+      type: integer
+    - jsonPath: .status.node
+      name: Node
+      type: string
+    - jsonPath: .spec.paused
+      name: Paused
+      priority: 1
+      type: boolean
+    - jsonPath: .status.image
+      name: Image
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for MachineSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              displayName:
+                description: Runtime name in Multica (`MULTICA_AGENT_RUNTIME_NAME`).
+                type: string
+              paused:
+                default: false
+                description: '`true`: 0 replicas, runtimes offline, volumes kept.'
+                type: boolean
+              profile:
+                default: default
+                description: |-
+                  `MachineProfile` name in `fleet-system`. The profile decides everything else: image, VM,
+                  CLIs, parallel tasks, CPU/memory and volume sizes.
+                type: string
+              restartRequest:
+                description: |-
+                  Restart the machine: a new value (the portal writes the request time) drains the daemon
+                  and replaces the pod right away, without waiting for the machine to become idle.
+                nullable: true
+                type: string
+              restoreFrom:
+                description: |-
+                  Where a *new* home (and other backed-up) volume is restored from when the installation
+                  restores on create (`backup.restore`): absent or `self` = this machine's own backup,
+                  `none` = start empty, another machine name of the same account (also a deleted one) =
+                  take over its backup. Existing volumes are never touched.
+                nullable: true
+                type: string
+              restoreRequest:
+                description: |-
+                  Restore the existing volumes in place (`backup.restore.inPlaceObjects`): the controller
+                  stops the machine, applies the in-place restore objects, waits for them and starts the
+                  machine again. A new `id` starts a new restore; removing the field cancels a running one.
+                nullable: true
+                properties:
+                  asOf:
+                    description: 'RFC 3339: restore the last backup before this time (`{RESTORE_AS_OF}`); empty = latest.'
+                    nullable: true
+                    type: string
+                  from:
+                    description: 'Whose backup: `self` (default) or another machine of the account.'
+                    nullable: true
+                    type: string
+                  id:
+                    description: Unique per request (the portal uses `r-<unix seconds>`); the manual trigger of the restore.
+                    type: string
+                required:
+                - id
+                type: object
+            required:
+            - displayName
+            type: object
+          status:
+            nullable: true
+            properties:
+              activeTasks:
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
+              appliedHash:
+                description: Hash of the applied pod template inputs (detects pending changes).
+                nullable: true
+                type: string
+              backups:
+                description: |-
+                  State of the backed-up volumes, read from the backup objects' status (VolSync
+                  `ReplicationSource`: `lastSyncTime`, `lastSyncDuration`, `latestMoverStatus.result`).
+                items:
+                  description: Backup state of one machine volume.
+                  properties:
+                    kind:
+                      description: Kind and name of the backup object the state comes from.
+                      type: string
+                    lastSyncDuration:
+                      nullable: true
+                      type: string
+                    lastSyncTime:
+                      description: RFC 3339 time of the last successful backup.
+                      nullable: true
+                      type: string
+                    name:
+                      type: string
+                    nextSyncTime:
+                      nullable: true
+                      type: string
+                    restoredFrom:
+                      description: Machine whose backup the volume was populated from on create.
+                      nullable: true
+                      type: string
+                    result:
+                      description: Result of the last mover run (`Successful`, `Failed`).
+                      nullable: true
+                      type: string
+                    volume:
+                      description: '`home`, `data` or `docker`.'
+                      type: string
+                  required:
+                  - volume
+                  type: object
+                type: array
+              conditions:
+                items:
+                  description: Status condition (subset of `metav1.Condition`).
+                  properties:
+                    lastTransitionTime:
+                      description: RFC 3339 time of the last status change
+                      nullable: true
+                      type: string
+                    message:
+                      nullable: true
+                      type: string
+                    reason:
+                      nullable: true
+                      type: string
+                    status:
+                      description: '`True`, `False` or `Unknown`'
+                      type: string
+                    type:
+                      description: e.g. `Ready`
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              image:
+                nullable: true
+                type: string
+              node:
+                nullable: true
+                type: string
+              observedGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              pendingChanges:
+                description: What a pending restart would change, e.g. `image`, `resources`.
+                items:
+                  type: string
+                type: array
+              phase:
+                default: Pending
+                enum:
+                - Pending
+                - Starting
+                - Online
+                - UpdatePending
+                - Draining
+                - Restarting
+                - Paused
+                - Failed
+                type: string
+              restore:
+                description: The last in-place restore (`spec.restoreRequest`).
+                nullable: true
+                properties:
+                  finishedAt:
+                    nullable: true
+                    type: string
+                  id:
+                    type: string
+                  message:
+                    nullable: true
+                    type: string
+                  phase:
+                    description: '`Stopping`, `Restoring`, `Completed` or `Cancelled`.'
+                    type: string
+                  startedAt:
+                    nullable: true
+                    type: string
+                required:
+                - id
+                - phase
+                type: object
+              runtimes:
+                items:
+                  properties:
+                    id:
+                      description: Multica runtime ID, as reported by the daemon's `/health`.
+                      type: string
+                    provider:
+                      description: CLI provider (`claude`, `codex`, ...); empty until looked up in Multica.
+                      type: string
+                    workspaceId:
+                      description: Multica workspace the runtime is registered in.
+                      type: string
+                  required:
+                  - id
+                  type: object
+                type: array
+              updateWaitingSince:
+                description: RFC 3339 time since when an update waits for the machine to become idle.
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: Machine
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machineprofiles.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: MachineProfile
+    plural: machineprofiles
+    shortNames:
+    - fmp
+    singular: machineprofile
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.image
+      name: Image
+      type: string
+    - jsonPath: .status.valid
+      name: Valid
+      type: boolean
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for MachineProfileSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              clis:
+                description: |-
+                  CLIs the daemon offers (`claude`, `codex`, `pi`, `omp`); empty: all CLIs of the
+                  image.
+                items:
+                  type: string
+                type: array
+              description:
+                description: One line shown in the portal's profile list and machine form.
+                type: string
+              docker:
+                default:
+                  enabled: true
+                properties:
+                  enabled:
+                    default: true
+                    description: Rootful `dockerd` inside the VM; needs a Kata runtime class.
+                    type: boolean
+                type: object
+              egress:
+                description: |-
+                  Named NetworkPolicy egress presets. Empty: allow all egress. Otherwise a machine may send
+                  traffic only to destinations and ports allowed by at least one preset; DNS stays allowed by
+                  the account namespace. Each preset becomes one egress rule of `<machine>-egress`.
+                items:
+                  description: |-
+                    One named egress preset: a NetworkPolicy egress rule allowing `to` on `ports`.
+                    Empty `to` means any destination; empty `ports` means any port.
+                  properties:
+                    name:
+                      description: Unique name within the profile, shown in the portal and used in validation messages.
+                      type: string
+                    ports:
+                      description: 'Ports; empty: any port.'
+                      items:
+                        description: Protocol and optional port of an egress preset; no port means every port of the protocol.
+                        properties:
+                          port:
+                            description: 'Port number (1 to 65535); empty: every port of the protocol.'
+                            format: uint16
+                            maximum: 65535.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          protocol:
+                            default: TCP
+                            enum:
+                            - TCP
+                            - UDP
+                            - SCTP
+                            type: string
+                        type: object
+                      type: array
+                    to:
+                      description: 'Destinations; empty: any destination.'
+                      items:
+                        description: 'Destination of an egress preset: one `ipBlock` or a `namespaceSelector`/`podSelector` pair.'
+                        properties:
+                          ipBlock:
+                            description: CIDR (and optional exceptions); cannot be combined with selectors.
+                            nullable: true
+                            properties:
+                              cidr:
+                                type: string
+                              except:
+                                description: CIDRs excluded from `cidr`; each must be inside it.
+                                items:
+                                  type: string
+                                type: array
+                            required:
+                            - cidr
+                            type: object
+                          namespaceSelector:
+                            additionalProperties:
+                              type: string
+                            description: Label selector of namespaces; empty map selects every namespace.
+                            nullable: true
+                            type: object
+                          podSelector:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              Label selector of pods; without a `namespaceSelector` it selects pods in the machine's
+                              own namespace. Empty map selects every pod in the selected namespaces.
+                            nullable: true
+                            type: object
+                        type: object
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
+              env:
+                additionalProperties:
+                  type: string
+                description: Extra environment of the machine container.
+                type: object
+              files:
+                description: Config files mounted into the machine.
+                items:
+                  properties:
+                    configMapRef:
+                      description: Reference to an object in the same namespace.
+                      properties:
+                        name:
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    key:
+                      description: 'Key in the ConfigMap; empty: the file name of `path`.'
+                      nullable: true
+                      type: string
+                    path:
+                      description: Absolute path in the machine, e.g. `/home/agent/.pi/agent/models.json`.
+                      type: string
+                  required:
+                  - configMapRef
+                  - path
+                  type: object
+                type: array
+              image:
+                description: Machine image.
+                type: string
+              maxConcurrentTasks:
+                description: 'Tasks one machine runs in parallel; empty: `FLEET_DEFAULT_MAX_CONCURRENT_TASKS`.'
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                type: object
+              resources:
+                description: 'CPU/memory of the machine pod; empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_*`.'
+                nullable: true
+                properties:
+                  cpuLimit:
+                    nullable: true
+                    type: string
+                  cpuRequest:
+                    nullable: true
+                    type: string
+                  memoryLimit:
+                    nullable: true
+                    type: string
+                  memoryRequest:
+                    nullable: true
+                    type: string
+                type: object
+              runtimeClassName:
+                description: 'Empty: `FLEET_MACHINE_RUNTIME_CLASS`.'
+                nullable: true
+                type: string
+              sharing:
+                description: Reserved (all profiles are available to every account).
+                nullable: true
+                properties:
+                  allAccounts:
+                    default: false
+                    type: boolean
+                type: object
+              storage:
+                description: |-
+                  Volume sizes; empty fields: `FLEET_STORAGE_*_SIZE`. Volumes grow when the size is raised
+                  (if the storage class allows expansion) and are never shrunk.
+                nullable: true
+                properties:
+                  data:
+                    nullable: true
+                    type: string
+                  dataVolumeMode:
+                    description: |-
+                      How `/data` reaches the machine (`FLEET_DATA_VOLUME_MODE` when unset). `Block` needs a Kata
+                      runtime class and a block-capable storage class (`FLEET_DATA_STORAGE_CLASS`).
+                    enum:
+                    - Filesystem
+                    - Block
+                    - null
+                    nullable: true
+                    type: string
+                  docker:
+                    nullable: true
+                    type: string
+                  home:
+                    nullable: true
+                    type: string
+                type: object
+              tolerations:
+                items:
+                  properties:
+                    effect:
+                      nullable: true
+                      type: string
+                    key:
+                      nullable: true
+                      type: string
+                    operator:
+                      nullable: true
+                      type: string
+                    tolerationSeconds:
+                      format: int64
+                      nullable: true
+                      type: integer
+                    value:
+                      nullable: true
+                      type: string
+                  type: object
+                type: array
+            required:
+            - image
+            type: object
+          status:
+            nullable: true
+            properties:
+              message:
+                nullable: true
+                type: string
+              valid:
+                nullable: true
+                type: boolean
+            type: object
+        required:
+        - spec
+        title: MachineProfile
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: mcpservers.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: McpServer
+    plural: mcpservers
+    shortNames:
+    - fmcp
+    singular: mcpserver
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for McpServerSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              args:
+                items:
+                  type: string
+                type: array
+              command:
+                description: 'stdio: the command (on the machine) and its arguments.'
+                nullable: true
+                type: string
+              cwd:
+                nullable: true
+                type: string
+              description:
+                description: One line shown to users.
+                type: string
+              env:
+                additionalProperties:
+                  type: string
+                description: 'stdio: environment of the server; values may be `${VAR}` placeholders.'
+                type: object
+              groups:
+                description: 'OIDC groups whose members may use the server; empty: every user.'
+                items:
+                  type: string
+                type: array
+              harnesses:
+                description: 'Only for these CLIs (`claude`, `codex`, `pi`, `omp`); empty: all.'
+                items:
+                  type: string
+                type: array
+              headers:
+                additionalProperties:
+                  type: string
+                description: 'http/sse: request headers; values may be `${VAR}` placeholders.'
+                type: object
+              timeout:
+                description: Seconds, 1–3600.
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
+              type:
+                description: '`stdio`, `http` or `sse`; empty: `stdio` with a command, `http` with a url.'
+                nullable: true
+                type: string
+              url:
+                description: 'http/sse: the endpoint (may be a `${VAR}` placeholder).'
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: McpServer
+        type: object
+    served: true
+    storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: pisharedproviders.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: PiSharedProvider
+    plural: pisharedproviders
+    shortNames:
+    - fpsp
+    singular: pisharedprovider
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.api
+      name: API
+      type: string
+    - jsonPath: .spec.groups
+      name: Groups
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for PiSharedProviderSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              api:
+                description: Pi API adapter, e.g. `openai-completions`.
+                type: string
+              apiKey:
+                description: API key or environment placeholder, e.g. `$LLM_API_KEY` / `${LLM_API_KEY}`.
+                type: string
+              apiKeySecretRef:
+                description: |-
+                  Reference to a Secret key in `fleet-system` holding this provider's API key. When set it is
+                  delivered per task as `FLEET_PI_<NAME>_KEY` and wins over a literal `apiKey`.
+                nullable: true
+                properties:
+                  key:
+                    type: string
+                  name:
+                    type: string
+                required:
+                - key
+                - name
+                type: object
+              baseUrl:
+                description: OpenAI-compatible (or native Pi) API base URL, e.g. `https://llm.example/v1`.
+                type: string
+              compat:
+                additionalProperties:
+                  type: boolean
+                description: 'Passed through to Pi as `compat` (e.g. `{supportsDeveloperRole: false}`).'
+                type: object
+              description:
+                description: One line shown to users/admins.
+                type: string
+              displayName:
+                description: Name shown to users (defaults to the resource name).
+                type: string
+              groups:
+                description: 'OIDC groups whose members get this provider; empty: every user.'
+                items:
+                  type: string
+                type: array
+              models:
+                description: Hand-maintained model catalog (Pi has no dynamic model discovery).
+                items:
+                  properties:
+                    contextWindow:
+                      format: uint64
+                      minimum: 0.0
+                      nullable: true
+                      type: integer
+                    cost:
+                      nullable: true
+                      properties:
+                        cacheRead:
+                          format: double
+                          nullable: true
+                          type: number
+                        cacheWrite:
+                          format: double
+                          nullable: true
+                          type: number
+                        input:
+                          format: double
+                          nullable: true
+                          type: number
+                        output:
+                          format: double
+                          nullable: true
+                          type: number
+                      type: object
+                    id:
+                      description: Model id sent to the provider.
+                      type: string
+                    input:
+                      description: Modalities the model accepts, e.g. `["text"]`.
+                      items:
+                        type: string
+                      type: array
+                    maxTokens:
+                      format: uint64
+                      minimum: 0.0
+                      nullable: true
+                      type: integer
+                    name:
+                      type: string
+                    reasoning:
+                      nullable: true
+                      type: boolean
+                  required:
+                  - id
+                  type: object
+                type: array
+            required:
+            - api
+            - baseUrl
+            type: object
+        required:
+        - spec
+        title: PiSharedProvider
+        type: object
+    served: true
+    storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sharedskillsets.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: SharedSkillset
+    plural: sharedskillsets
+    shortNames:
+    - fss
+    singular: sharedskillset
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .spec.groups
+      name: Groups
+      type: string
+    - jsonPath: .spec.source.git.url
+      name: Source
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for SharedSkillsetSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              description:
+                description: One line shown to users.
+                type: string
+              groups:
+                description: 'OIDC groups whose members may use the set; empty: every user.'
+                items:
+                  type: string
+                type: array
+              skills:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Markdown skills of the set: `<skill name>: <markdown content>`. Mutually exclusive with
+                  `source.git`.
+                type: object
+              source:
+                description: Fetch the skills from a Git repository and keep them up to date.
+                nullable: true
+                properties:
+                  git:
+                    description: A Git repository holding markdown skills.
+                    properties:
+                      auth:
+                        description: 'Optional login for private repositories; empty: public repository.'
+                        nullable: true
+                        properties:
+                          secretRef:
+                            description: Reference to an object in the same namespace.
+                            properties:
+                              name:
+                                type: string
+                            required:
+                            - name
+                            type: object
+                        required:
+                        - secretRef
+                        type: object
+                      interval:
+                        description: Sync interval like `1h` or `30m` (default `1h`, minimum `1m`).
+                        nullable: true
+                        type: string
+                      path:
+                        description: 'Subdirectory in the repository; empty: the repository root.'
+                        type: string
+                      ref:
+                        description: 'Branch, tag or commit; empty: the remote''s default branch (`HEAD`).'
+                        type: string
+                      url:
+                        description: HTTPS Git URL (no credentials in the URL).
+                        type: string
+                    required:
+                    - url
+                    type: object
+                required:
+                - git
+                type: object
+            type: object
+          status:
+            description: Observed sync state of a `SharedSkillset`.
+            nullable: true
+            properties:
+              conditions:
+                items:
+                  description: Status condition (subset of `metav1.Condition`).
+                  properties:
+                    lastTransitionTime:
+                      description: RFC 3339 time of the last status change
+                      nullable: true
+                      type: string
+                    message:
+                      nullable: true
+                      type: string
+                    reason:
+                      nullable: true
+                      type: string
+                    status:
+                      description: '`True`, `False` or `Unknown`'
+                      type: string
+                    type:
+                      description: e.g. `Ready`
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              lastCheckedAt:
+                description: RFC 3339 time of the last sync attempt (successful or not).
+                nullable: true
+                type: string
+              lastSyncedAt:
+                description: RFC 3339 time the cached content was last updated.
+                nullable: true
+                type: string
+              observedGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              resolvedCommit:
+                description: Commit SHA of the cached content.
+                type: string
+              resolvedRef:
+                description: Remote ref that was resolved (requested ref, or the default branch).
+                type: string
+              skillCount:
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
+            type: object
+        required:
+        - spec
+        title: SharedSkillset
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sharedagentprofiles.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: SharedAgentProfile
+    plural: sharedagentprofiles
+    shortNames:
+    - fap
+    singular: sharedagentprofile
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .spec.groups
+      name: Groups
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for SharedAgentProfileSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              description:
+                description: One line shown to users.
+                type: string
+              groups:
+                description: 'OIDC groups whose members may use the profile; empty: every user.'
+                items:
+                  type: string
+                type: array
+              mcpServers:
+                description: Names of admin `McpServer`s (resolved with the user's groups).
+                items:
+                  type: string
+                type: array
+              secretVars:
+                additionalProperties:
+                  description: Secret key in `fleet-system` holding a variable's value.
+                  properties:
+                    key:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - key
+                  - name
+                  type: object
+                description: Environment variables read from Secrets in `fleet-system`; users never see the values.
+                type: object
+              skillsets:
+                description: Names of `SharedSkillset`s (resolved with the user's groups).
+                items:
+                  type: string
+                type: array
+              vars:
+                additionalProperties:
+                  type: string
+                description: Environment variables, shown to users.
+                type: object
+            type: object
+        required:
+        - spec
+        title: SharedAgentProfile
+        type: object
+    served: true
+    storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sharedusergroups.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: SharedUserGroup
+    plural: sharedusergroups
+    shortNames:
+    - fug
+    singular: sharedusergroup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .spec.groups
+      name: Groups
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for SharedUserGroupSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              description:
+                description: One line shown to users.
+                type: string
+              groups:
+                description: 'OIDC groups whose members may share agents with this group; empty: every user.'
+                items:
+                  type: string
+                type: array
+              members:
+                description: Multica users (email addresses) agents shared with this group are offered to.
+                items:
+                  type: string
+                type: array
+            type: object
+        required:
+        - spec
+        title: SharedUserGroup
+        type: object
+    served: true
+    storage: true

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Usage · {{ crate::app_name() }}{% endblock %}
+{% block page %}usage{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Usage</h1>
+    <p>How much of your plans' limits is used and when they reset: each <a href="/subscriptions">subscription</a>
+      once, then the CLI logins of your machines that are not a subscription. Plan limits are cached for 5 minutes.</p>
+  </div>
+  <div class="actions">
+    <button type="button" class="secondary" hx-get="/usage/data?refresh=1" hx-target=".usage-data" hx-swap="innerHTML" hx-request='{"timeout": 60000}' hx-disabled-elt="this" title="Ask the providers again (at most every 30 seconds)">Refresh</button>
+  </div>
+</div>
+
+<div class="usage-data" hx-get="/usage/data" hx-trigger="load" hx-swap="innerHTML" hx-request='{"timeout": 60000}' data-timeout-message="Asking the machines for usage took too long.">
+  <section class="card"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Asking your machines for usage… this can take a few seconds.</p></div></section>
+</div>
+{% endblock %}

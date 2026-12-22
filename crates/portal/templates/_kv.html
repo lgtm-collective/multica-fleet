@@ -1,0 +1,15 @@
+{# Environment variable editor: one KEY=value line per variable in a textarea (the form value).
+   portal.js turns it into editable key/value rows; the "List" / "Text" tabs switch between the
+   rows and the textarea, only one of them is shown. #}
+{% macro kv_editor(name, text, label, hint) %}
+<div class="kv-editor" data-kv>
+  <div class="kv-head"><span class="kv-label">{{ label }} <small class="hint">{{ hint }}</small></span>
+    <div class="tabs" role="tablist" aria-label="{{ label }} editor" data-kv-tabs hidden>
+      <button type="button" role="tab" data-kv-mode="rows">List</button>
+      <button type="button" role="tab" data-kv-mode="text">Text</button>
+    </div></div>
+  <div class="kv-rows" data-kv-rows hidden></div>
+  <label class="kv-text"><span class="sr-only">{{ label }}</span><small class="hint">one <code>KEY=value</code> per line; lines starting with <code>#</code> are ignored</small>
+    <textarea name="{{ name }}" rows="6" spellcheck="false" autocomplete="off">{{ text }}</textarea></label>
+</div>
+{% endmacro %}

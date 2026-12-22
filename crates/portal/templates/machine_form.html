@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{% if editing %}Edit {{ form.name }}{% else %}New machine{% endif %} · {{ crate::app_name() }}{% endblock %}
+{% block page %}machines{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <div class="crumbs"><a href="/">Machines</a>{% if editing %} / <a href="/machines/{{ form.name }}">{{ form.name }}</a>{% endif %}</div>
+    <h1>{% if editing %}Edit <code>{{ form.name }}</code>{% else %}New machine{% endif %}</h1>
+    <p>A machine is a name and a machine profile. The profile (set by the admins) decides the image, CLIs,
+    parallel tasks, CPU, memory and volume sizes.{% if editing %} Changes that need a restart are applied as soon as no task runs.{% endif %}</p>
+  </div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+<form method="post" action="{% if editing %}/machines/{{ form.name }}/edit{% else %}/machines/new{% endif %}" class="stack">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  <section class="card">
+    <div class="card-body form-grid">
+      {% if !editing %}
+      <label class="full">Name <small>lowercase letters, digits and -; also the runtime name in Multica; cannot be changed</small>
+        <input name="name" value="{{ form.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?">
+      </label>
+      {% else %}
+      <p class="full">Name: <code>{{ form.name }}</code> <small class="hint">(also its runtime name in Multica; cannot be changed)</small></p>
+      {% endif %}
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-header"><div><h2>Machine profile</h2><p class="hint">Managed by the admins (<a href="/profiles">all details</a>).</p></div></div>
+    <div class="card-body choice-list">
+      {% for p in profiles %}
+      <label class="choice">
+        <input type="radio" name="profile" value="{{ p.name }}"{% if p.name == form.profile %} checked{% endif %} required>
+        <span class="choice-body"><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}<small class="cell-sub">{{ p.summary }}</small></span>
+      </label>
+      {% else %}<p class="hint">No machine profiles yet; ask an admin to add one.</p>{% endfor %}
+    </div>
+  </section>
+  {% if restore %}
+  <section class="card">
+    <div class="card-header"><div><h2>Restore home</h2><p class="hint">The new home volume is filled from a backup before the machine starts. The repository is kept per machine name, also after a machine is deleted.</p></div></div>
+    <div class="card-body form-grid">
+      <label class="full">Restore home from <small><code>self</code> = this machine's own backup (an empty home if there is none), <code>none</code> = start empty, or the name of another (also deleted) machine of yours</small>
+        <input name="restore_from" value="{% if form.restore_from.is_empty() %}self{% else %}{{ form.restore_from }}{% endif %}" list="restore-sources" maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?">
+        <datalist id="restore-sources"><option value="self"><option value="none">{% for m in restore_choices %}<option value="{{ m }}">{% endfor %}</datalist>
+      </label>
+    </div>
+  </section>
+  {% endif %}
+  <div class="form-actions"><button type="submit">{% if editing %}Save changes{% else %}Create machine{% endif %}</button> <a href="/">Cancel</a></div>
+</form>
+{% endblock %}

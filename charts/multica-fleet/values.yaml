@@ -1,0 +1,279 @@
+# Every value below ends up as a FLEET_* environment variable (ConfigMap <release>-config).
+# Empty values use the built-in defaults of crates/api/src/config.rs.
+# The installation namespace is the Helm release namespace (`helm install -n <namespace>`); it
+# becomes FLEET_SYSTEM_NAMESPACE and holds the Accounts' key Secrets, OIDC secrets and shared
+# profiles (default in the examples: fleet-system). Account machine namespaces stay fleet-<account>.
+
+multica:
+  serverUrl: ""            # FLEET_MULTICA_SERVER_URL (required), e.g. http://multica-backend.multica.svc:8080
+  appUrl: ""               # FLEET_MULTICA_APP_URL: Multica web app, e.g. https://multica.example
+
+portal:
+  # FLEET_APP_NAME: name users see in the portal (titles, brand, messages); default multica-fleet.
+  # Display only: chart, labels, images and resource names keep multica-fleet.
+  appName: ""
+  requireEmailMatch: true  # FLEET_PORTAL_REQUIRE_EMAIL_MATCH
+  url: ""                  # FLEET_PORTAL_URL (required): public URL, e.g. https://fleet.example
+  sessionTTL: 8h           # FLEET_PORTAL_SESSION_TTL
+  # Lines shown in the machine Logs tab (default 500); Download log always returns the full pod log.
+  machineLogLines: 500     # FLEET_PORTAL_MACHINE_LOG_LINES
+  # Subscription plan limits are asked by the portal itself (needs HTTPS egress); "off" disables one.
+  claudeLimitsUrl: ""      # FLEET_PORTAL_CLAUDE_LIMITS_URL, default https://api.anthropic.com/api/oauth/usage
+  opencodeGoUrl: ""        # FLEET_PORTAL_OPENCODE_GO_URL, default https://opencode.ai/zen/go/v1/usage
+  # Fallback when the Claude usage endpoint refuses (429 / setup-token 403): a 1-token Messages API
+  # request whose rate-limit headers carry the 5-hour and weekly windows.
+  claudeProbeUrl: ""       # FLEET_PORTAL_CLAUDE_PROBE_URL, default https://api.anthropic.com/v1/messages
+  claudeProbeModel: ""     # FLEET_PORTAL_CLAUDE_PROBE_MODEL, default claude-haiku-5-5
+  # OIDC providers (plan: OIDC in the portal). clientSecretRef = Secret in the release namespace.
+  providers: []
+  #  - id: kanidm
+  #    displayName: Kanidm
+  #    issuer: https://id.example/oauth2/openid/multica-fleet
+  #    clientID: multica-fleet
+  #    clientSecretRef: {name: portal-oidc-kanidm, key: client-secret}
+  #    scopes: [openid, profile, email, groups]
+  #    claims: {subject: sub, email: email, name: preferred_username, groups: groups}
+  #    access: {anyGroup: ["apps@id.example"]}
+  #    admins: {anyGroup: ["admins@id.example"]}
+  #    # optional "Connect with SSO": the portal creates the Multica key through Multica's own
+  #    # OAuth login at this provider (Multica's client needs the redirect URL
+  #    # <portal.url>/account/sso/callback; Multica's RATE_LIMIT_AUTH applies). See docs/portal.md.
+  #    multicaLogin:
+  #      enabled: true
+  #      authorizeUrl: ""          # empty = discovery authorization_endpoint (Kanidm: https://id.example/ui/oauth2)
+  #      clientID: ""              # Multica's OAuth client; empty = google_client_id of Multica GET /api/config
+  #      scopes: [openid, email, profile]
+  #      autoStart: false          # true: onboarding redirects into the flow once per browser session
+  image:
+    repository: ghcr.io/lgtm-collective/multica-fleet-portal
+    # CI publishes `main` (latest build of main) and `sha-<short>`; pin the latter in production.
+    tag: main
+    pullPolicy: IfNotPresent
+  logLevel: info           # RUST_LOG
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  extraEnv: []             # list of EnvVar
+  extraVolumes: []         # list of Volume
+  extraVolumeMounts: []    # list of VolumeMount
+  auditLog:                # FLEET_PORTAL_AUDIT_DIR on a PVC; disabled = log output only
+    enabled: true
+    size: 1Gi
+    storageClassName: ""
+    maxFileSize: 64Mi      # FLEET_PORTAL_AUDIT_MAX_FILE_SIZE: rotate a day's JSONL at this size
+    maxTotalSize: 512Mi    # FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE: prune oldest files above this (0 = no cap)
+  skills:                  # FLEET_PORTAL_SKILLS_DIR on a PVC: the users' skill sets (Skills page)
+    enabled: true
+    size: 1Gi
+    storageClassName: ""
+  service:
+    port: 80
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""               # default: host of portal.url
+    tlsSecretName: ""
+
+machine:
+  # FLEET_MACHINE_IMAGE: image of the example MachineProfile the portal shows. Empty = the built-in
+  # default ghcr.io/lgtm-collective/multica-fleet-machine:main (what CI publishes).
+  image: ""
+  runtimeClass: kata-qemu  # FLEET_MACHINE_RUNTIME_CLASS
+  kataRuntimeClasses: [kata-qemu]   # FLEET_MACHINE_KATA_RUNTIME_CLASSES
+  maxMachinesPerUser: 3    # FLEET_DEFAULT_MAX_MACHINES_PER_USER
+  maxConcurrentTasks: 4    # FLEET_DEFAULT_MAX_CONCURRENT_TASKS
+  resources:
+    cpuRequest: "1"
+    cpuLimit: "8"
+    memoryRequest: 4Gi
+    memoryLimit: 16Gi
+  # Highest values a user may pick in the portal (FLEET_MAX_MACHINE_CPU_LIMIT,
+  # FLEET_MAX_MACHINE_MEMORY_LIMIT, FLEET_MAX_STORAGE_DATA_SIZE); the account quota caps
+  # limits.cpu / limits.memory at maxMachinesPerUser × these (+ pod overhead headroom).
+  maximums:
+    cpuLimit: "16"
+    memoryLimit: 64Gi
+    dataSize: 1Ti
+  startTimeout: 10m        # FLEET_MACHINE_START_TIMEOUT
+  updateWait: 6h           # FLEET_MACHINE_UPDATE_WAIT
+  drainTimeout: 2h         # FLEET_MACHINE_DRAIN_TIMEOUT
+  maxParallelUpdates: 2    # FLEET_MACHINE_MAX_PARALLEL_UPDATES
+
+storage:
+  storageClassName: ""          # FLEET_STORAGE_CLASS (home, data)
+  dockerStorageClassName: ""    # FLEET_DOCKER_STORAGE_CLASS (must support volumeMode: Block)
+  # How /data (task workspaces, temp dirs, repo cache) reaches Kata machines:
+  #   Filesystem  the kubelet mounts the PVC (under Kata through virtio-fs: every file operation
+  #               crosses the VM boundary, ~70-100x slower for builds and tests)
+  #   Block       volumeMode: Block PVC; the machine image formats it as ext4 and mounts it inside
+  #               the VM (like the Docker disk). Needs a block-capable class (dataStorageClassName).
+  # Applies to new data volumes of machines on a Kata runtime class; a profile can override it
+  # (spec.storage.dataVolumeMode). An existing volume keeps its mode (volumeMode is immutable):
+  # switching needs a new data volume, see the README.
+  dataVolumeMode: Filesystem    # FLEET_DATA_VOLUME_MODE
+  dataStorageClassName: ""      # FLEET_DATA_STORAGE_CLASS (empty = storageClassName; Block: e.g. a zvol class)
+  # RWX StorageClass for the per-account shared session-handoff volume (agents across machines).
+  # Must support ReadWriteMany (e.g. cephfs, nfs-rwx); empty = cluster default.
+  handoffStorageClassName: ""   # FLEET_HANDOFF_STORAGE_CLASS
+  # RWO StorageClass for the handoff volume in handoff.mode rwo; empty = storageClassName.
+  handoffRwoStorageClassName: ""  # FLEET_HANDOFF_RWO_STORAGE_CLASS
+  sizes: {home: 5Gi, data: 100Gi, docker: 50Gi, handoff: 10Gi}
+  reclaimPolicy: Retain         # FLEET_STORAGE_RECLAIM_POLICY
+
+# Session handoff between agents / machines (HOME-44 follow-up)
+handoff:
+  # How the machines of an account share handoff data. Installation-wide and fixed for the
+  # deployment: there is no per-account override or mode switching. Changing it later is not a
+  # migration; redeploy and restore from backup instead.
+  #   rwx   one ReadWriteMany PVC mounted in all machines (needs an RWX StorageClass)
+  #   rwo   one ReadWriteOnce PVC; the controller pins all machines of the account to one node
+  #   local no shared volume; each machine keeps its own ledger (handoff only within a machine)
+  #   off   handoff disabled
+  mode: rwx                     # FLEET_HANDOFF_MODE
+  retention: 14d                # FLEET_RETENTION_HANDOFF
+  maxRuns: 50                   # FLEET_HANDOFF_MAX_RUNS
+  directMaxTokens: 150000       # FLEET_HANDOFF_DIRECT_MAX_TOKENS (agent override in Agents page)
+  pvcLabels: {}                 # FLEET_HANDOFF_PVC_LABELS
+  pvcAnnotations: {}            # FLEET_HANDOFF_PVC_ANNOTATIONS
+
+shell:
+  users: false             # FLEET_SHELL_USERS
+  admins: true             # FLEET_SHELL_ADMINS
+  idleTimeout: 30m         # FLEET_SHELL_IDLE_TIMEOUT
+loginCommands: [claude, codex, pi, omp, gh]   # FLEET_LOGIN_COMMANDS
+
+retention:
+  taskDirsCompleted: 14d   # default and maximum; users may only set shorter values (Account page)
+  taskDirsArtifacts: 12h
+  taskDirsIdleChat: 7d
+  auditLog: 90d
+  # how long the volumes of a deleted machine are kept (reclaimPolicy Retain) before the controller
+  # deletes their PVCs; "0" keeps them forever. Kept volumes never count against a quota (R4).
+  volumes: 14d
+
+# Backups of machine volumes, for any backup controller (docs/operations.md → Backups). multica-fleet
+# backs nothing up itself; it marks the selected PVCs and/or creates one object per selected PVC.
+backup:
+  volumes: []              # FLEET_BACKUP_VOLUMES: machine volumes to back up (home, data, docker); [] = off
+  pvcLabels: {}            # FLEET_BACKUP_PVC_LABELS on the selected PVCs, e.g. {recurring-job-group.longhorn.io/backup: enabled}
+  pvcAnnotations: {}       # FLEET_BACKUP_PVC_ANNOTATIONS on the selected PVCs, e.g. {k8up.io/backup: "true"}
+  excludeLabels: {}        # FLEET_BACKUP_EXCLUDE_PVC_LABELS on the other machine PVCs
+  excludeAnnotations: {}   # FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS on the other machine PVCs, e.g. {k8up.io/backup: "false"}
+  # FLEET_BACKUP_OBJECTS: YAML template (one or more documents) applied per selected PVC in its
+  # namespace, owned by the PVC. Placeholders, written {NAME} (safe under Flux post-build
+  # substitution) or ${NAME}: NAMESPACE PVC MACHINE ACCOUNT VOLUME SIZE STORAGE_CLASS
+  # SOURCE_MACHINE (= MACHINE here) RESTIC_SECRET (= <pvc>-restic). Example (VolSync + restic):
+  #   objects: |
+  #     apiVersion: volsync.backube/v1alpha1
+  #     kind: ReplicationSource
+  #     metadata: {name: "{PVC}"}
+  #     spec:
+  #       sourcePVC: "{PVC}"
+  #       trigger: {schedule: "0 */6 * * *"}
+  #       restic: {repository: "{RESTIC_SECRET}", copyMethod: Snapshot, pruneIntervalDays: 7,
+  #                retain: {daily: 7, weekly: 4}}
+  objects: ""
+  # FLEET_BACKUP_SECRET_REF: Secret in the release namespace with the restic credentials
+  # (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, RESTIC_PASSWORD, ...). With `repository` set, the
+  # controller creates Secret <pvc>-restic (owned by the PVC) per selected volume: these keys plus
+  # RESTIC_REPOSITORY. Keeps credentials out of the Helm values.
+  secretRef: ""
+  # FLEET_BACKUP_REPOSITORY: RESTIC_REPOSITORY template, e.g.
+  #   "s3:http://garage.storage.svc.cluster.local:3900/volsync/fleet/{ACCOUNT}/{SOURCE_MACHINE}-{VOLUME}"
+  repository: ""
+  # FLEET_BACKUP_EGRESS: egress of the mover pods (NetworkPolicy allow-backup-egress in every account
+  # namespace; same format as MachineProfile egress presets), e.g.
+  #   - {name: s3, to: [{namespaceSelector: {kubernetes.io/metadata.name: storage}}], ports: [{port: 3900, protocol: TCP}]}
+  egress: []
+  # FLEET_BACKUP_MOVER_POD_LABELS: pods `egress` applies to (default app.kubernetes.io/created-by=volsync)
+  moverPodLabels: {}
+  # Restore on create (docs/operations.md → Restore). For a selected volume whose PVC does not exist
+  # yet, the controller applies `objects` (owner: the Machine) and creates the PVC with
+  # `dataSourceRef` pointing at them; existing PVCs are never changed. Machine.spec.restoreFrom picks
+  # the source: absent/self = own backup, none = empty, <machine> = another machine of the account.
+  # Placeholders as above; SOURCE_MACHINE = the restore source, RESTIC_SECRET = <pvc>-restic-restore
+  # (source repository) when secretRef/repository are set.
+  restore:
+    # FLEET_BACKUP_RESTORE_OBJECTS, e.g.
+    #   objects: |
+    #     apiVersion: volsync.backube/v1alpha1
+    #     kind: ReplicationDestination
+    #     metadata: {name: "{PVC}-restore"}
+    #     spec:
+    #       trigger: {manual: restore-once}
+    #       restic: {repository: "{RESTIC_SECRET}", copyMethod: Snapshot, capacity: "{SIZE}",
+    #                storageClassName: "{STORAGE_CLASS}", accessModes: [ReadWriteOnce],
+    #                enableFileDeletion: true, cleanupTempPVC: true, cleanupCachePVC: true}
+    objects: ""
+    # FLEET_BACKUP_RESTORE_DATA_SOURCE_REF: {apiGroup, kind, name}; {} = the first restore object
+    dataSourceRef: {}
+    # FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS: in-place restore of existing volumes (admin "Restore
+    # home…", Machine.spec.restoreRequest). Applied per selected volume while the machine is
+    # stopped (owner: the Machine); done when every object's status.lastManualSync == {REQUEST};
+    # then deleted and the machine started again. Extra placeholders: REQUEST, RESTORE_AS_OF
+    # (fields rendering to "" are dropped). E.g.
+    #   inPlaceObjects: |
+    #     apiVersion: volsync.backube/v1alpha1
+    #     kind: ReplicationDestination
+    #     metadata: {name: "{PVC}-restore-now"}
+    #     spec:
+    #       trigger: {manual: "{REQUEST}"}
+    #       restic: {repository: "{RESTIC_SECRET}", copyMethod: Direct, destinationPVC: "{PVC}",
+    #                restoreAsOf: "{RESTORE_AS_OF}", enableFileDeletion: true, cleanupCachePVC: true}
+    inPlaceObjects: ""
+  # FLEET_BACKUP_FORGET_ON_DELETE: once a backed-up volume is gone (machine deleted under
+  # reclaimPolicy Delete, kept volume expired under Retain), run Job <pvc>-forget in the account
+  # namespace: `restic forget --prune` of every snapshot of its repository. Needs secretRef +
+  # repository. Off: repositories stay, so a new machine can still restore from them.
+  forgetOnDelete: false
+  forgetImage: ""          # FLEET_BACKUP_FORGET_IMAGE (default docker.io/restic/restic:0.18.0)
+  # Extra ClusterRole rules so the controller may apply `objects`, e.g.
+  #   - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
+  rbacRules: []
+
+# Extra labels/annotations on every account namespace fleet-<account>
+# (FLEET_ACCOUNT_NAMESPACE_LABELS / _ANNOTATIONS), e.g. annotations: {volsync.backube/privileged-movers: "true"}.
+# The controller's own labels win.
+accountNamespace:
+  labels: {}
+  annotations: {}
+
+# Extra FLEET_* variables (name: value), applied last.
+extraConfig: {}
+
+# Private CA for the OIDC issuers / the Multica server (e.g. a trust-manager Bundle synced as a
+# ConfigMap into the release namespace). Mounted into portal and controller at /etc/fleet/ca/<key> and set
+# as SSL_CERT_FILE, which REPLACES the system roots: the bundle must also hold the public roots you
+# need (trust-manager: `useDefaultCAs: true`).
+caBundle:
+  configMap: ""            # e.g. ca-bundle
+  key: ca.crt
+
+controller:
+  image:
+    repository: ghcr.io/lgtm-collective/multica-fleet-controller
+    # CI publishes `main` (latest build of main) and `sha-<short>`; pin the latter in production.
+    tag: main
+    pullPolicy: IfNotPresent
+  logLevel: info           # RUST_LOG
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  # Health (/healthz, /readyz) and Prometheus metrics (/metrics) on this port (FLEET_CONTROLLER_LISTEN).
+  metricsPort: 8081
+  metrics:
+    service: true            # ClusterIP Service <release>-controller-metrics
+    serviceMonitor:          # needs the Prometheus Operator CRDs
+      enabled: false
+      interval: 30s
+      labels: {}
+    prometheusRule:          # alerts (docs/operations.md → Metrics); needs the Prometheus Operator CRDs
+      enabled: false
+      labels: {}
+      # FleetBackupStale fires when a volume's last successful backup is older than this many
+      # seconds (2 × the backup schedule; default 12h for a 6-hourly schedule)
+      backupStaleSeconds: 43200

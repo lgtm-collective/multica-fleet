@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Sign in · {{ crate::app_name() }}{% endblock %}
+{% block page %}login{% endblock %}
+{% block body %}
+<main class="auth">
+  <div class="auth-panel">
+    <a class="brand" href="/"><span class="brand-mark">{{ crate::app_mark() }}</span> {{ crate::app_name() }}</a>
+    <div class="auth-card">
+      <div>
+        <h1>Welcome back</h1>
+        <p class="lead">Your own Multica machines on Kubernetes.</p>
+      </div>
+      {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+      <ul class="providers">
+        {% for p in providers %}
+        <li><a class="button" href="/auth/{{ p.id }}/login">Continue with {{ p.display_name }}</a></li>
+        {% endfor %}
+      </ul>
+    </div>
+    <p class="auth-foot">Sign in with your organisation's account.</p>
+  </div>
+</main>
+{% endblock %}

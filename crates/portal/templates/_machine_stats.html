@@ -1,0 +1,11 @@
+<div class="chart-tiles">
+{% for t in tiles %}
+  <div class="card chart-tile">
+    <div class="chart-label">{{ t.label }}</div>
+    <div class="chart-value">{{ t.value }}</div>
+    <div class="chart-sub hint">{% if t.sub.is_empty() %}&nbsp;{% else %}{{ t.sub }}{% endif %}</div>
+    <svg class="sparkline" viewBox="0 0 {{ crate::machine_stats::W }} {{ crate::machine_stats::H }}" preserveAspectRatio="none" role="img" aria-label="{{ t.label }} over time">{% if !t.line.is_empty() %}<path class="spark-area" d="{{ t.area }}"/><path class="spark-line" d="{{ t.line }}" vector-effect="non-scaling-stroke"/>{% endif %}</svg>
+  </div>
+{% endfor %}
+</div>
+{% if let Some(e) = error %}<p class="hint chart-note">{{ e }}</p>{% else %}<p class="hint chart-note">{{ window }}</p>{% endif %}

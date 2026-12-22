@@ -1,0 +1,669 @@
+# Operations
+
+## Requirements
+
+- Kubernetes with the [Kata Containers](https://katacontainers.io) runtime class the machines use
+  (default `kata-qemu`), a storage class for `home`/`data`, one that supports `volumeMode: Block`
+  for the Docker volume, an RWX (`ReadWriteMany`) storage class for the shared per-account
+  `handoff` volume (`storage.handoffStorageClassName`, e.g. CephFS/NFS; falls back to the cluster
+  default when empty) — or, without RWX storage, `handoff.mode: rwo` (all machines of an account on
+  one node), `local` or `off` —, and a CNI that enforces NetworkPolicy (e.g. Cilium).
+- A Multica server ≥ v0.15.0 reachable from the portal and the controller.
+- An OIDC provider (Kanidm, Entra ID, …) for the portal.
+- The chart can be installed into any namespace; its Helm release namespace becomes the system
+  namespace (`FLEET_SYSTEM_NAMESPACE`, examples use `fleet-system`) for key Secrets, OIDC secrets
+  and shared profiles/MCP servers/skill sets. Account namespaces remain `fleet-<account>`.
+
+Quick install: see `../README.md` → "Install". The rest of this page is about running it.
+
+## Configuration
+
+Everything is an environment variable (chart values → ConfigMap → env). The full list with defaults
+is `crates/api/src/config.rs` and `charts/multica-fleet/values.yaml`; the ones that matter in
+operation:
+
+| Value | Meaning |
+|---|---|
+| `multica.appUrl` | Multica web app URL, passed to machines as `MULTICA_APP_URL` |
+| `portal.appName` | `FLEET_APP_NAME`: the name users see in the portal (page titles, brand and its initials mark, login-denied message, the "do not edit" note in Multica agent descriptions); unset = `multica-fleet`. Display only: chart, labels, images, CRD group, field managers and paths keep `multica-fleet` |
+| `portal.machineLogLines` | `FLEET_PORTAL_MACHINE_LOG_LINES`: number of container log lines shown in a machine's Logs tab (default `500`, positive integer); "Download log" still returns the full current pod log |
+| release namespace | `FLEET_SYSTEM_NAMESPACE` (chart: always `.Release.Namespace`; install with `helm -n <namespace>`): namespace of the portal/controller, Account key Secrets, OIDC client secrets and declarative profiles/MCP servers/shared providers/skill sets; unset defaults to `fleet-system`. Account namespaces stay `fleet-<account>` |
+| `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
+| `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
+| `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
+| `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
+| `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
+| `handoff.mode` | `FLEET_HANDOFF_MODE` (`rwx` default, `rwo`, `local`, `off`), installation-wide and fixed for the deployment — no per-account override in the admin UI and no mode switching; changing it later needs a fresh deployment and restore from backup. `rwx` = ReadWriteMany PVC `handoff`; `rwo` = ReadWriteOnce PVC `handoff-rwo` (`storage.handoffRwoStorageClassName` / `FLEET_HANDOFF_RWO_STORAGE_CLASS`, empty = `storage.storageClassName`), all machines of the account on one node — that node must fit them all (`maxMachines` × machine size); `local` = per-machine ledger in `/data/handoff`, handoff only within one machine; `off` = no handoff |
+| `storage.handoffStorageClassName`, `storage.sizes.handoff`, `handoff.retention`, `handoff.maxRuns`, `handoff.directMaxTokens`, `handoff.pvcLabels`, `handoff.pvcAnnotations` | per-account ReadWriteMany `handoff` PVC (mounted at `/mnt/fleet-handoff` in every machine), retention/pruning of handoff records and bundles, installation default for the Agents page direct-handoff threshold (`FLEET_HANDOFF_DIRECT_MAX_TOKENS`), optional PVC labels/annotations for backups; the storage class must support `ReadWriteMany` |
+| `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
+| `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`): each value is the default **and the maximum**. Users may set shorter values on the Account page (`Account.spec.retention.taskDirs`); the controller always uses the lower of the user's and the installation's value, so lowering an installation value later also shortens longer user values |
+| `retention.auditLog` | audit JSONL retention |
+| machine profile env | `fleet-agent`: `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, 300), `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables), `FLEET_AGENT_CLAUDE_PROBE_URL` (Messages API fallback, `off` by default), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (5); workspace scan: `WEBUI_PROTECT_WORKSPACES`, `WEBUI_ACTIVITY_GRACE`, `WEBUI_BLIND_GRACE`, `WEBUI_TRASH`, … |
+| machine handoff env | `AGENT_SANDBOX_HANDOFF=auto\|indirect\|off`; `AGENT_SANDBOX_HANDOFF_TIMEOUT` (60 s, task start), `AGENT_SANDBOX_HANDOFF_PUSH_TIMEOUT` (300 s, task end), `AGENT_SANDBOX_HANDOFF_DIR` (`/mnt/fleet-handoff`), `HANDOFF_DIRECT_MAX_TOKENS` (per-agent field), `FLEET_HANDOFF_DIRECT_MAX_TOKENS` (installation default 150000). Handoff errors go to `<handoff>/errors.jsonl`. |
+| `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
+| `portal.auditLog.maxFileSize`, `portal.auditLog.maxTotalSize` | audit JSONL segment rotation size (`64Mi`) and directory cap (`512Mi`, `0` = no cap); keep the cap below the PVC size |
+| `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |
+
+Agent profiles are per account and are managed in the UI; they end up in a Secret in `fleet-system`
+and are copied into `fleet-<account>` by the controller. MCP servers are `McpServer` resources in
+`fleet-system` (`kubectl -n fleet-system get mcpservers`); `spec.groups`
+lists the OIDC groups that may use one (the provider's `groups` claim, refreshed at login).
+
+Shared skill sets are `SharedSkillset` resources in `fleet-system` (`kubectl -n fleet-system get
+sharedskillsets`, short `fss`): `spec.description`, `spec.groups` (empty = everyone) and either
+`spec.skills`, a map of skill name to markdown content, or `spec.source.git` (mutually exclusive).
+Shared set names cannot start with `user-` (reserved for users' own sets, which agent profiles pick
+as `user-<name>`). The controller resolves the allowed sets into each account's `env-profiles`
+Secret (`shared-skillsets`); the portal shows them read-only on the Skills page's "Shared skill
+sets" tab and lists them for selection in agent profiles only for users in one of the groups.
+Changing an inline `SharedSkillset` reconciles every account and reaches running machines within
+seconds.
+
+Inline skills use letters, digits, `_ - .`, at most 64 characters; limits are 256 KiB per skill and
+200 skills per set. A Git-backed set is synced by the controller:
+
+- `spec.source.git.url`: HTTPS Git URL (no credentials in the URL); `ref` (branch, tag or commit;
+  empty = the remote default branch), `path` (subdirectory; empty = repository root), `interval`
+  (duration like `30m`/`1h`; default `1h`, minimum `1m`).
+- Optional login for private repositories: `spec.source.git.auth.secretRef.name` points to a Secret
+  in `fleet-system` with either `username` + `password` (HTTP Basic; the password is the personal
+  access token) or `bearer`. Omit `auth` for a public repository.
+- Layout: markdown files under `path` follow the same naming rules as uploads (`<skill>.md` ->
+  `<skill>`, `<dir>/SKILL.md` -> `<dir>`, otherwise the front matter `name:`). Non-markdown files
+  and symlinks are ignored; invalid or duplicate skill names fail the sync. Limits as above plus a
+  ~900 KiB limit for the whole resolved set.
+- The controller image ships `git`; fetches are non-interactive HTTPS, with credentials passed via
+  a host-scoped Git header (never logged or stored in the CR). The controller needs egress to the
+  Git host; the chart's `caBundle` (`SSL_CERT_FILE`) is honored.
+- Resolved content is cached in the `shared-skillset-<name>` ConfigMap in `fleet-system` (owned by
+  the `SharedSkillset`). Status shows `resolvedRef`, `resolvedCommit`, `lastCheckedAt`,
+  `lastSyncedAt`, `skillCount` and a `Synced` condition; a failed sync keeps the last good content
+  and retries within 5 minutes. Deleting a Git-backed set or switching it back to inline removes
+  the cache.
+
+Example Git-backed set and auth Secret:
+
+```bash
+kubectl -n fleet-system create secret generic skills-git-auth \
+  --from-literal=username=x-access-token \
+  --from-literal=password="$GITEA_TOKEN"
+```
+
+```yaml
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: SharedSkillset
+metadata: {name: gitdocs, namespace: fleet-system}
+spec:
+  description: Team skills from Git
+  groups: [developers]               # empty: every user
+  source:
+    git:
+      url: https://gitea.example/org/skills.git
+      ref: main                      # optional; empty = remote default branch
+      path: skills                   # optional; empty = repository root
+      interval: 1h                   # optional; default 1h, minimum 1m
+      auth:
+        secretRef: {name: skills-git-auth}   # omit for a public repository
+```
+
+`kubectl -n fleet-system get fss` shows the description, groups and source; `kubectl -n
+fleet-system describe fss gitdocs` shows the sync conditions and commit.
+
+Shared agent profiles are `SharedAgentProfile` resources in `fleet-system` (`kubectl -n fleet-system
+get sharedagentprofiles`, short `fap`): `spec.description`, `spec.groups` (empty = everyone), `spec.vars`
+(shown to users), `spec.secretVars` (`VAR: {name, key}` of a Secret in `fleet-system`; users only see
+the name), `spec.mcpServers` (admin `McpServer` names) and `spec.skillsets` (`SharedSkillset` names).
+Names are lowercase DNS labels of at most 30 characters and cannot start with `user-` (users' own
+profiles go by `user-<name>`); variables follow the same rules as in users' profiles (no `FLEET_*`,
+`MULTICA_*`, … of the machine). The controller writes each allowed profile into the account's
+`env-profiles` as `<name>.json` with the Secret values filled in (a missing Secret/key leaves the
+variable unset and logs a warning); agents pick them on the Agents page. Changing the resource or one
+of its Secrets reconciles every account.
+
+Shared user groups are `SharedUserGroup` resources in `fleet-system` (`kubectl -n fleet-system get
+sharedusergroups`, short `fug`): `spec.description`, `spec.groups` (OIDC groups whose users may share
+agents with it; empty = everyone) and `spec.members` (Multica users by email, at most 200). Names
+cannot start with `user-` (users' own groups go by `user-<name>`). A user shares an agent with one
+group (or keeps it private) on the Agents page; the account controller then sets the agent's Multica
+invocation permission to `public_to` with one `member` target per member found in the agent's
+workspace (members not in the workspace, including workspace guests, are skipped and named in the
+Account's `AgentSharing` condition; the owner is always left out, so a group with nobody else keeps
+the agent private — reason `NobodyToShareWith`, also shown on the Agents page). Changing the resource reconciles every account.
+
+Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-system`
+(`kubectl -n fleet-system get pisharedproviders`). Each provider has `spec.groups` (empty = everyone),
+`displayName`, `description`, `baseUrl`, `api`, `compat`, a hand-maintained `models` list (`id`,
+`name`, `reasoning`, `input`, `cost`, `contextWindow`, `maxTokens`), and one of:
+- `apiKeySecretRef: {name, key}` pointing at a Secret in `fleet-system` (recommended): the controller
+  resolves the key into the account's generated `shared_<name>` env profile as
+  `FLEET_PI_<NAME>_KEY`; the key is never written into `models.json` or shown in the web UI. Rotating
+  the Secret is watched and reaches running machines within a few seconds.
+- `apiKey`: a literal key, or an environment placeholder `$LLM_API_KEY` / `${LLM_API_KEY}`. Pi expands
+  `$VAR`/`${VAR}` from its environment while OMP expects the bare variable name; the controller
+  writes the right syntax to each CLI's catalog. For a placeholder, put the variable in the machine's
+  `MachineProfile` env or an agent profile (or use `apiKeySecretRef`); `agent-env-profile`
+  (`fleet-agent env-profile`) adds the
+  selected provider's placeholder variable to `AGENT_SANDBOX_PASS_ENV` when it is present in the pod
+  env, and discovery probes get all allowed providers' placeholder variables.
+
+The controller merges all providers matching an account's groups into two entries of the profiles
+Secret: `pi-providers` and `omp-providers`. `fleet-agent` (its profile sync) writes them to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml` (OMP reads
+only `models.yml` after its first run; JSON is valid YAML), so the provider and its models appear in
+model discovery and tasks. `cost`, when given, is written with all four fields (`input`, `output`,
+`cacheRead`, `cacheWrite`, missing ones as `0`) because Pi 1.10 rejects the whole file otherwise.
+Changing a `PiSharedProvider` reconciles every account and reaches running machines within a few
+seconds. On the Agents page users can pick an allowed shared provider in the Subscription dropdown (required on new agents; the group is hidden when the CLI has none)
+(only for Pi/Oh My Pi) and then one of its models (from discovery, or the CRD catalog as fallback)
+without a personal subscription. A `MachineProfile.spec.files` mount at the same path still shadows
+the generated catalog.
+
+The web UI shows no example manifests (no credentials or placeholders in the UI). Examples:
+
+```yaml
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: MachineProfile
+metadata: {name: default, namespace: fleet-system}
+spec:
+  description: Standard machine with Docker
+  image: ghcr.io/lgtm-collective/multica-fleet-machine:main
+  docker: {enabled: true}
+  maxConcurrentTasks: 4
+  resources: {cpuLimit: "8", memoryLimit: 16Gi}
+  storage: {data: 100Gi}
+---
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: McpServer
+metadata: {name: gitea, namespace: fleet-system}
+spec:
+  description: Gitea issues and pull requests
+  groups: [developers]                 # empty: every user
+  command: gitea-mcp                   # stdio; or url: https://... (http/sse)
+  args: [-t, stdio]
+  env:
+    GITEA_HOST: https://git.internal
+    GITEA_ACCESS_TOKEN: "${GITEA_TOKEN}"  # from the agent's profiles, per task
+---
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: PiSharedProvider
+metadata: {name: gateway, namespace: fleet-system}
+spec:
+  displayName: Internal gateway
+  description: Internal LLM gateway
+  groups: [developers]                 # empty: every user; matching providers are merged
+  baseUrl: https://llm.${SECRET_DOMAIN}/v1
+  api: openai-completions              # Pi talks to the gateway as OpenAI-compatible
+  apiKeySecretRef: {name: gateway-key, key: token}  # Secret in the system namespace; or apiKey: $LLM_API_KEY
+  compat: {supportsDeveloperRole: false}
+  models:
+    - id: qwen3-coder
+      name: Qwen3 Coder
+      reasoning: false
+      input: [text]
+      cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
+      contextWindow: 128000
+      maxTokens: 16384
+---
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: SharedSkillset
+metadata: {name: devops, namespace: fleet-system}
+spec:
+  description: Shared DevOps skills   # inline; see above for a Git-backed set
+  groups: [developers]                 # empty: every user
+  skills:
+    terraform-review: |
+      ---
+      name: terraform-review
+      description: Review Terraform plan changes
+      ---
+      # Terraform review
+      Check plan output, state drift and destructive changes.
+---
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: SharedAgentProfile
+metadata: {name: team-gitea, namespace: fleet-system}
+spec:
+  description: Gitea access for developers
+  groups: [developers]                 # empty: every user
+  vars: {GITEA_URL: https://gitea.example}
+  secretVars:
+    GITEA_TOKEN: {name: team-gitea, key: token}   # Secret in fleet-system
+  mcpServers: [gitea]
+  skillsets: [devops]
+---
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: SharedUserGroup
+metadata: {name: reviewers, namespace: fleet-system}
+spec:
+  description: Code reviewers
+  groups: [developers]                 # who may share agents with it; empty: every user
+  members: [alice@example.com, bob@example.com]   # Multica users by email
+```
+
+### Egress presets
+
+`MachineProfile.spec.egress` controls the machine's `<machine>-egress` NetworkPolicy. It is empty
+by default, which keeps the previous allow-all egress behavior. Each preset becomes one
+NetworkPolicy egress rule; rules are unioned, and the account namespace's `allow-dns` policy
+remains active. This is L3/L4 policy, so destinations are CIDR blocks or label selectors, not
+hostnames.
+
+```yaml
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: MachineProfile
+metadata: {name: restricted, namespace: fleet-system}
+spec:
+  image: ghcr.io/lgtm-collective/multica-fleet-machine:main
+  docker: {enabled: true}
+  egress:
+    - name: multica-and-gateway
+      to:
+        - ipBlock: {cidr: 10.20.0.0/16}
+      ports:
+        - {protocol: TCP, port: 8080}
+        - {protocol: TCP, port: 4000}
+    - name: github
+      to:
+        - ipBlock: {cidr: 140.82.112.0/20}
+        - ipBlock: {cidr: 143.55.64.0/20}
+      ports:
+        - {protocol: TCP, port: 443}
+    - name: internet-https
+      to:
+        - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16]}
+      ports:
+        - {protocol: TCP, port: 443}
+    - name: in-cluster-cache
+      to:
+        - namespaceSelector: {kubernetes.io/metadata.name: fleet-system}
+          podSelector: {app: cache}
+      ports:
+        - {protocol: TCP, port: 6379}
+    - name: same-namespace-redis
+      to:
+        - podSelector: {app: redis}
+```
+
+- `to` is a list of peers; each peer is either `ipBlock` (`cidr`, optional `except` CIDRs that
+  must be inside it) or `namespaceSelector`/`podSelector` label maps (`podSelector` alone selects
+  pods in the machine's own namespace; an empty `{}` selector matches all). A peer cannot mix
+  `ipBlock` with selectors.
+- `ports` is a list of `{protocol, port}`: protocol defaults to `TCP` (`TCP`, `UDP`, `SCTP`);
+  omit `port` to allow all ports of that protocol. An empty `to` allows every destination and an
+  empty `ports` allows every port, so `- name: all` is an explicit allow-all preset.
+- Preset names must be non-empty and unique in the profile. Invalid profiles are rejected with
+  `ProfileInvalid` and shown with the reason on the portal's profiles page.
+- Changes are applied by the controller every reconcile (no machine restart needed). When
+  restricting egress, include the Multica server, container registries, git hosts, LLM gateways
+  and any other service your agents use; otherwise the daemon or tasks lose connectivity. Verify
+  with `kubectl -n fleet-<account> get netpol <machine>-egress -o yaml`.
+
+Subscription OAuth login files are shared per subscription on one machine
+(`/data/fleet-subscriptions/<cli>_<name>/auth.json`, tied to the machine they were taken from); the
+portal shows "login expired – log in again on <machine>" when the token expired. Machines use
+per-machine `ReadWriteOnce` volumes by default, so sharing one OAuth login across several machines
+needs a shared `ReadWriteMany` volume (not wired in); API keys and `claude setup-token` tokens avoid
+that limitation.
+
+## Upgrade
+
+1. Bump `controller.image.tag` / `portal.image.tag` (CI publishes `main` and `sha-<short>`; pin the
+   `sha-` tag in production) and `helm upgrade`.
+2. The machine image is only pulled when a machine restarts: bump `MachineProfile.spec.image` (or
+   the default `FLEET_MACHINE_IMAGE`) and the change becomes a pending update, applied as soon as no task
+   runs on the machine.
+3. CRDs: `helm upgrade` does **not** update CRDs. After a version with changed CRDs, apply
+   `charts/multica-fleet/crds/crds.yaml`
+   (`kubectl apply -f charts/multica-fleet/crds/crds.yaml`). The Rust test
+   `chart_crds_up_to_date` keeps that file generated from the types.
+
+Machines keep running through portal/controller upgrades; only the machine image change restarts
+them.
+
+## Machine image prefetch
+
+Machine images are large; the first start of a machine (or an update to a new image) on a node waits
+for the pull. Admin → tab "Machine images" lists every image in use (all `MachineProfile` images and
+`FLEET_MACHINE_IMAGE`) with a **Prefetch** button each and **Prefetch all** on top. Prefetching an image
+applies one DaemonSet `machine-image-prefetch-<hash>` in `fleet-system`: a single `sleep infinity`
+container of 1m CPU / 8Mi with `imagePullPolicy: Always`, which pulls the image onto every Linux node
+and keeps the pod — and so the image — there, protected from the kubelet's image GC. It tolerates all
+taints. Click again after a new image was published (moving tags like `:main` are pulled again);
+**Remove** (per image, or **Remove all**) deletes the DaemonSet(s). The page shows how many nodes are
+done per image. The portal's Role allows `get/list/patch/delete` on DaemonSets in `fleet-system` (the
+names depend on the image, so no `resourceNames`). Kata runtime classes use the images the node's
+containerd pulled; with a confidential guest-pull setup nothing can be prefetched on the host.
+
+## Data volume in block mode
+
+Under Kata (QEMU) every filesystem PVC reaches the guest through virtio-fs, and every file operation
+crosses the VM boundary. `/data` holds the task workspaces (`MULTICA_WORKSPACES_ROOT=/data/workspaces`),
+temp directories (`MULTICA_AGENT_TEMP_BASE=/data/tmp`) and the repo cache, so builds and tests pay for
+it: creating 20,000 files took 22 s on a virtio-fs `/data` against 0.2 s on `/dev/shm`. With
+`storage.dataVolumeMode: Block` (`FLEET_DATA_VOLUME_MODE`) the controller creates `<machine>-data`
+with `volumeMode: Block` in `storage.dataStorageClassName` (`FLEET_DATA_STORAGE_CLASS`; empty =
+`storage.storageClassName`), passes it as `/dev/data-disk` (`FLEET_DATA_DEVICE`) instead of mounting
+it, and the image formats it ext4 on first use and mounts it at `/data` inside the VM — the same way
+as the Docker disk. Check on a machine: `findmnt /data` shows ext4 on `/dev/data-disk`, and with
+Docker `findmnt /data/docker` the Docker disk on top of it;
+`cd /data && time sh -c 'mkdir -p b && for i in $(seq 20000); do : > b/$i; done; rm -rf b'` drops
+from ~22 s to under a second.
+
+- **Requirements**: a storage class that supports `volumeMode: Block` (e.g. a ZFS zvol class) and a
+  Kata runtime class. The installation default applies to profiles on a Kata runtime class only
+  (others keep `Filesystem`); a profile can set `spec.storage.dataVolumeMode` (`Filesystem` |
+  `Block`), and `Block` on a non-Kata runtime class makes the profile invalid. Mounting the device
+  needs a privileged container, which is privileged inside the VM only.
+- **Existing machines** keep their data volume: `volumeMode` is immutable, so the controller keeps
+  building the pod for the existing volume's mode and reports the difference as condition
+  `DataVolumeMode=False` (`ModeMismatch`); nothing fails. To switch, recreate the data volume —
+  its contents are lost (checkouts, temp files and the repo cache are rebuilt; `/home/agent` is not
+  touched): pause the machine, `kubectl -n fleet-<acc> delete pvc <machine>-data`, resume it. The
+  controller creates the new volume in the wanted mode.
+- **Resize**: growing `storage.data` expands the PVC as before (the class must allow expansion); the
+  image runs `e2fsck -p` and `resize2fs` on every start, so the filesystem grows at the next restart.
+- **Backup**: `data` is not in `backup.volumes` by default; file-level movers (restic) cannot read a
+  block volume, so keep it out with `Block`.
+- **ZFS zvols**: set `primarycache=metadata` on the zvols (class parameter or parent dataset), so the
+  same data is not cached twice, in the guest's page cache and in the host's ARC.
+
+## Kept volumes and quota
+
+With `Retain`, a deleted machine's `home`/`data`/`docker` PVCs stay in its namespace and are deleted
+automatically once `retention.volumes` has passed since the deletion (the account reconcile sweeps
+them at least every 10 minutes). The portal's machines page lists kept volumes with their expiry and
+a "delete now" button. Kept volumes do **not** count against the account quota.
+
+To keep the data of a specific machine forever, set `Account.spec.retention.volumes: "0"` for that
+account before deleting it (or restore from a backup).
+
+## Metrics and health
+
+The controller serves on `controller.metricsPort` (`FLEET_CONTROLLER_LISTEN`, default `:8081`):
+
+- `/healthz` — liveness: all reconcile loops run, and a loop that has objects reconciled within the
+  last 5 minutes (machines, which requeue every minute at most) or 30 minutes (accounts, every 10
+  minutes at most). A hung watch therefore restarts the pod instead of silently stopping updates.
+- `/readyz` — readiness: all loops started (machine, account, skillset).
+- `/metrics` — Prometheus text format, via the Service `<release>-controller-metrics`
+  (`controller.metrics.service`), optionally scraped by a `ServiceMonitor`
+  (`controller.metrics.serviceMonitor.enabled`) and alerted by a `PrometheusRule`
+  (`controller.metrics.prometheusRule.enabled`); both need the Prometheus Operator CRDs.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `fleet_accounts` | gauge | accounts the controller knows |
+| `fleet_machines{phase}` | gauge | machines per phase (every phase, 0 included) |
+| `fleet_machine_phase{namespace,machine,phase}` | gauge | 1 for the machine's current phase |
+| `fleet_machine_active_tasks{namespace,machine}` | gauge | running tasks as the daemon reports them |
+| `fleet_machine_update_waiting_seconds{namespace,machine}` | gauge | how long a pending update has waited for an idle machine |
+| `fleet_machine_deleting_seconds{namespace,machine}` | gauge | how long a deletion runs (drain, pod stop, runtimes) |
+| `fleet_reconciles_total{controller}`, `fleet_reconcile_errors_total{controller}` | counter | reconciles and failed reconciles per loop (`machine`, `account`, `skillset`); pending deletion steps are no errors |
+| `fleet_last_reconcile_timestamp_seconds{controller}` | gauge | Unix time of the last reconcile per loop |
+| `fleet_backup_objects_applied_total`, `fleet_backup_objects_failed_total` | counter | backup objects (`backup.objects`) applied / refused |
+| `fleet_backup_last_success_timestamp{namespace,account,machine,volume}` | gauge | Unix time of the last successful backup of a volume (`lastSyncTime` of its backup object) |
+
+The `PrometheusRule` alerts on: a machine `Failed` for 15 minutes, a deletion running for over 30
+minutes (usually `AgentsBound`), an update waiting for over 12 hours, repeated reconcile errors, and
+backup objects that cannot be applied, and a volume whose last successful backup is older than
+`controller.metrics.prometheusRule.backupStaleSeconds` (default 12 h = 2 × a 6-hourly schedule). Values are per controller process: counters start at 0 after a
+restart, and machine series appear after the first reconcile (within a minute).
+
+## Backup
+
+multica-fleet backs nothing up itself, but it prepares the machine volumes for **any** backup
+controller (`backup.*` values, `FLEET_BACKUP_*`; off by default). Pick the volumes with
+`backup.volumes` (`home`, `data`, `docker`) and then either or both of:
+
+- **PVC labels / annotations** (`backup.pvcLabels`, `backup.pvcAnnotations`) on the selected
+  volumes, and `backup.excludeLabels` / `backup.excludeAnnotations` on the other machine volumes.
+  For tools that select claims themselves:
+
+  | Tool | Values |
+  |---|---|
+  | K8up | `pvcAnnotations: {k8up.io/backup: "true"}`, `excludeAnnotations: {k8up.io/backup: "false"}` (K8up backs up every RWO claim unless told otherwise) |
+  | Velero (CSI snapshots / data mover) | `pvcLabels: {backup: machine-home}` and a `Schedule` with `labelSelector: {matchLabels: {backup: machine-home}}` over `fleet-*` namespaces |
+  | Longhorn recurring jobs | `pvcLabels: {recurring-job.longhorn.io/source: enabled, recurring-job-group.longhorn.io/backup: enabled}` |
+  | snapscheduler, Kasten, Stash, … | a label their policy selects |
+
+- **Objects per volume** (`backup.objects`): a YAML template (one or more documents) the controller
+  applies for every selected PVC in the PVC's namespace, with the PVC as owner reference — they are
+  deleted together with the volume (machine deleted under `Delete`, or a kept volume expired).
+  Every object gets the label `fleet.multica-community.github.io/backup-of=<pvc>`. The controller
+  needs RBAC for the kinds: add them to `backup.rbacRules`.
+
+  Placeholders, written `{NAME}` or `${NAME}`:
+
+  | Placeholder | Value |
+  |---|---|
+  | `NAMESPACE`, `ACCOUNT`, `MACHINE`, `VOLUME`, `PVC` | `fleet-alice`, `alice`, `web`, `home`, `web-home` |
+  | `SIZE`, `STORAGE_CLASS` | the volume's effective size and storage class |
+  | `SOURCE_MACHINE` | machine whose repository is meant: the machine itself here, the restore source in `backup.restore` |
+  | `RESTIC_SECRET` | the restic Secret for this object: `<pvc>-restic` here |
+
+  Prefer `{NAME}` in GitOps repositories: Flux post-build substitution rewrites `${NAME}` before
+  Helm sees the values (to an empty string when the variable is unknown), so `${…}` would have to
+  be escaped as `$${…}`.
+
+  The template is checked at controller start (a broken one stops the controller with the reason).
+  Objects are applied every machine round with server-side apply; failures show in the machine's
+  `StorageApplied` condition and in `fleet_backup_objects_failed_total`. Objects no longer rendered
+  by a changed template are not deleted: remove them with
+  `kubectl delete <kind> -A -l fleet.multica-community.github.io/backup-of`.
+
+- **restic credentials** (`backup.secretRef` + `backup.repository`): a Secret in the release
+  namespace with the restic keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `RESTIC_PASSWORD`,
+  optional `AWS_DEFAULT_REGION`, …; e.g. SOPS-encrypted in git). For every selected PVC the
+  controller writes Secret `<pvc>-restic` into the account namespace: those keys plus
+  `RESTIC_REPOSITORY` rendered from `backup.repository` (placeholders as above). Owned by the PVC,
+  labelled `backup-of`; no credentials go into the Helm values. A missing source Secret shows in
+  `StorageApplied`.
+
+- **Mover egress** (`backup.egress`): account namespaces deny all egress but DNS. With
+  `backup.egress` set (same format as `MachineProfile` egress presets) the controller adds the
+  NetworkPolicy `allow-backup-egress` to every account namespace, for the pods selected by
+  `backup.moverPodLabels` (default `app.kubernetes.io/created-by: volsync`, VolSync's mover pods).
+  Removing the value removes the policy.
+
+- **Account namespace metadata** (`accountNamespace.labels` / `.annotations`,
+  `FLEET_ACCOUNT_NAMESPACE_*`): extra metadata on every `fleet-<account>`, e.g.
+  `volsync.backube/privileged-movers: "true"` so VolSync movers may run as root and keep file
+  owners on restore. The controller's own labels win.
+
+### VolSync with restic
+
+```yaml
+backup:
+  volumes: [home]
+  secretRef: volsync-restic
+  repository: "s3:http://garage.storage.svc.cluster.local:3900/volsync/fleet/{ACCOUNT}/{SOURCE_MACHINE}-{VOLUME}"
+  egress:
+    - {name: s3, to: [{namespaceSelector: {kubernetes.io/metadata.name: storage}}], ports: [{port: 3900, protocol: TCP}]}
+  objects: |
+    apiVersion: volsync.backube/v1alpha1
+    kind: ReplicationSource
+    metadata: {name: "{PVC}"}
+    spec:
+      sourcePVC: "{PVC}"
+      trigger: {schedule: "0 */6 * * *"}
+      restic:
+        repository: "{RESTIC_SECRET}"
+        copyMethod: Clone            # or Snapshot (+ volumeSnapshotClassName)
+        cacheCapacity: 1Gi
+        pruneIntervalDays: 7
+        retain: {daily: 7, weekly: 2, monthly: 2}
+  rbacRules:
+    - {apiGroups: [volsync.backube], resources: [replicationsources, replicationdestinations], verbs: [get, list, watch, create, patch, update, delete]}
+accountNamespace:
+  annotations: {volsync.backube/privileged-movers: "true"}
+```
+
+Without privileged movers, set `moverSecurityContext` in the template to the UID/GID of the machine
+user of the image instead; otherwise the mover cannot read every file or restore the owners.
+
+### Backup status
+
+Every machine round the controller reads the status the API server returns for the applied
+backup objects and writes it to `Machine.status.backups[]` per volume: `kind`/`name` of the object,
+`lastSyncTime` (last successful backup), `lastSyncDuration`, `nextSyncTime`, `result` (VolSync
+`latestMoverStatus.result`) and `restoredFrom` (source of a restore on create). The portal shows it on
+the machine page (tab *Storage*, card *Backups*), and `fleet_backup_last_success_timestamp` exports it.
+Objects without such status fields (other tools) leave the list empty.
+
+### Restore
+
+Restore on create (`backup.restore`, `FLEET_BACKUP_RESTORE_*`): when a selected volume's PVC does
+not exist yet — a new machine, a machine recreated after its volumes were deleted, a kept volume
+that expired — the controller
+
+1. resolves the source from `Machine.spec.restoreFrom`: absent or `self` = the machine's own
+   backup, `none` (or empty) = start empty, another name = that machine of the same account, alive
+   or deleted (its repository stays in the bucket);
+2. with `secretRef`/`repository`: writes Secret `<pvc>-restic-restore` with the *source's*
+   repository;
+3. applies `backup.restore.objects` (placeholders as above, `SOURCE_MACHINE` = the source,
+   `RESTIC_SECRET` = `<pvc>-restic-restore`) with the **Machine** as owner;
+4. creates the PVC with `dataSourceRef` = `backup.restore.dataSourceRef` (default: the first
+   restore object), so a volume populator fills it before the pod can start.
+
+If a step fails the PVC is **not** created (reason in `StorageApplied`), the next round retries: an
+empty volume created by mistake would never be restored afterwards. An existing PVC is never
+changed (`dataSourceRef` is immutable), so turning restore on does nothing to running machines.
+After the restore the machine backs up into its **own** repository (`<pvc>-restic`), also when it
+restored from another machine — two machines never write the same repository. With VolSync an empty
+or missing repository gives an empty volume, so `self` is safe for brand-new machines.
+
+The portal's *New machine* form asks for the source (`self`, `none`, or a machine name, with the
+account's machines and kept volumes offered). A large restore keeps the machine starting until the
+volume is populated.
+
+```yaml
+backup:
+  # … as above
+  restore:
+    objects: |
+      apiVersion: volsync.backube/v1alpha1
+      kind: ReplicationDestination
+      metadata: {name: "{PVC}-restore"}
+      spec:
+        trigger: {manual: restore-once}
+        restic:
+          repository: "{RESTIC_SECRET}"
+          copyMethod: Snapshot
+          volumeSnapshotClassName: zfspv-snapclass
+          storageClassName: "{STORAGE_CLASS}"
+          cacheStorageClassName: "{STORAGE_CLASS}"
+          accessModes: [ReadWriteOnce]
+          capacity: "{SIZE}"
+          enableFileDeletion: true
+          cleanupTempPVC: true
+          cleanupCachePVC: true
+```
+
+Needs the `AnyVolumeDataSource` feature (GA since Kubernetes 1.33) and, for `copyMethod: Snapshot`,
+a CSI driver with snapshots. The restore objects stay after the population and are deleted with the
+Machine; the restic repository is never deleted by multica-fleet.
+
+### Restore in place
+
+`backup.restore.inPlaceObjects` (`FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS`) overwrites the existing
+volumes of a machine with a backup. Admins start it on the *Admin → Machines* tab (*Restore home…* opens a dialog for the
+restore settings: optional *as of* time in UTC, optional source machine); it sets `Machine.spec.restoreRequest`
+(`{id, asOf, from}`), which can also be written with kubectl/GitOps. The controller then
+
+1. stops the machine like a pause (drain, scale to 0; `status.restore.phase: Stopping`);
+2. once the pod is gone, applies the template per selected volume with the Machine as owner
+   (`Restoring`); extra placeholders `{REQUEST}` (the request id, used as manual trigger) and
+   `{RESTORE_AS_OF}`; fields that render to `""` are dropped, so an empty *as of* means the latest
+   backup. With `from` = another machine and `secretRef`/`repository`, `{RESTIC_SECRET}` is
+   `<pvc>-restic-restore` with that machine's repository, otherwise `<pvc>-restic`;
+3. waits until every object reports `status.lastManualSync` = the request id (VolSync's
+   convention), deletes the objects (`Completed`, `status.restore.finishedAt`) and starts the
+   machine again (unless it was paused before).
+
+Progress shows in `status.restore`, the `Restore` condition and on the admin page. Removing
+`spec.restoreRequest` while it runs cancels it (*Cancel restore*): the objects are deleted and the
+machine starts again (`Cancelled`) — the volume may be half restored then. A failing mover keeps the
+restore in `Restoring` with VolSync's last result in the message; fix the cause or cancel.
+
+```yaml
+backup:
+  restore:
+    inPlaceObjects: |
+      apiVersion: volsync.backube/v1alpha1
+      kind: ReplicationDestination
+      metadata: {name: "{PVC}-restore-now"}
+      spec:
+        trigger: {manual: "{REQUEST}"}
+        restic:
+          repository: "{RESTIC_SECRET}"
+          copyMethod: Direct
+          destinationPVC: "{PVC}"
+          restoreAsOf: "{RESTORE_AS_OF}"
+          enableFileDeletion: true
+          cacheCapacity: 1Gi
+          cleanupCachePVC: true
+```
+
+### Forget on delete
+
+The restic repositories stay in the bucket after their volumes are gone — that is what a new
+machine restores from (`restoreFrom: <old machine>`). With `backup.forgetOnDelete: true`
+(`FLEET_BACKUP_FORGET_ON_DELETE`, needs `secretRef`/`repository`) the controller instead starts Job
+`<pvc>-forget` in the account namespace once a backed-up volume is deleted — with the Machine under
+`storage.reclaimPolicy: Delete`, when a kept volume expires under `Retain`. It runs
+`restic forget --prune` over every snapshot of the volume's repository (image `backup.forgetImage`,
+default `docker.io/restic/restic:0.18.0`; credentials in Secret `<pvc>-restic-forget`, owned by the
+Job; pod labels `backup.moverPodLabels`, so `allow-backup-egress` applies) and is removed a week
+after it finished. Deleting a whole account deletes its namespace and starts no Jobs.
+
+Labels, annotations and objects never restart a machine (they are not part of the pod template).
+What lives where:
+
+- Machine `home` volume: the daemon's identity and logins, agent homes and the repo cache.
+  Losing it means new runtimes and fresh logins for the CLIs.
+- Machine `data` volume: task workspaces and agent data, the build cache `/data/cache` (sccache,
+  shared cargo home; safe to delete).
+- Multica keeps tasks, agents and conversations itself; the runtimes are re-registered by the
+  daemon on start.
+- Audit log PVC (`portal.auditLog`): the audit trail; snapshot it with whatever the cluster uses.
+
+## Troubleshooting
+
+| Symptom | Where to look |
+|---|---|
+| `Machine` stuck in `Pending` | `kubectl -n fleet-<acc> describe machine <name>`, conditions `Ready`, `StorageApplied`; controller log; machine detail → **Logs** tab (or its **Download log** button) for the pod's entrypoint/fleet-agent/daemon log |
+| `ProfileNotFound` / `ProfileInvalid` | the `MachineProfile` must be in the system namespace (`FLEET_SYSTEM_NAMESPACE`, the Helm release namespace); Docker needs a Kata runtime class (`machine.kataRuntimeClasses`) |
+| `DataVolumeMode` false (`ModeMismatch`) | the data volume's `volumeMode` differs from `storage.dataVolumeMode` / the profile; the machine keeps the old mode until the data volume is recreated (see "Data volume in block mode") |
+| Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; updates wait for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
+| Runtime stays online after machine deletion | finalizer conditions `Deleting` — `AgentsBound` means an agent is still bound to the runtime; finish or move it, then the controller deletes it and removes the finalizer |
+| Machine cannot be created | the create page maps quota refusals to a readable message; check `kubectl -n fleet-<acc> get resourcequota fleet -o yaml` |
+| Claude tasks say "Not logged in" | open the agent's detail page → Environment variables and check `CLAUDE_CODE_OAUTH_TOKEN` is set: pick a Claude subscription on the agent (or an agent profile with the token). A stale saved login cannot shadow the token (the sandbox hides `.credentials.json` while a token is set) |
+| Portal login redirects or 500s | client secret in the system namespace, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
+| Portal cannot reach Multica / OIDC | NetworkPolicy, `SSL_CERT_FILE`/`caBundle` with a private CA |
+| Controller restarts with a failed liveness probe | its log names the loop (`machine loop has not reconciled for …`); usually a lost watch or an API server problem |
+| `repo cache: clone failed ... could not read Username` (daemon log) | expected at daemon start for private repos; for a task's `multica repo checkout` the agent needs a git credential for that host in its own environment (e.g. `GITEA_URL`/`GITEA_TOKEN` from a profile), see architecture.md "Repo cache credentials". `another checkout of <url> is running`: a second checkout of the same repo waited longer than `FLEET_GIT_GRANT_LOCK_TIMEOUT`; `ambiguous grant` should not happen (two live grants for one URL) |
+| `StorageApplied` false with `backup <Kind> …` | the backup kind is not installed or `backup.rbacRules` misses it |
+
+## Cluster tests
+
+There is no automated e2e test: the controller and portal are tested against mock Kubernetes and
+Multica APIs (wiremock), and cluster behaviour is verified by hand; the fixed findings are listed in
+`status.md`. `README.md` has the "Cluster test" checklist.
+
+When running a round: bump the GitRepository/image tags, apply the current `MachineProfile`s, then
+walk the checklist and write findings (severity, cause, workaround) into the issue.
+
+
+## Incident: block an account
+
+1. **Admin → Accounts** on the target account and press **Block**. Blocking always force-stops
+   (skips the graceful drain and deletes the pod with grace period 0); there is no reason field or
+   force-stop checkbox. The controller stops all machines of the account (volumes stay) and the
+   portal denies the account's existing sessions and future logins. This blocks the fleet account
+   and its machines only; disable the user or revoke their key in Multica separately if needed.
+2. Confirm the account shows `blocked` on the admin page and its machines stop. If a machine
+   remains after a block applied outside this form (without `forceStop`), use **Force stop now** (or
+   the machine's **Delete** action as the hard fallback).
+3. When safe, **Unblock** (from another admin account; an admin cannot block/unblock their own
+   account). Unblocking restores portal access and leaves the machines paused; resume them from the
+   Machines page (or the admin Machines tab) when appropriate.

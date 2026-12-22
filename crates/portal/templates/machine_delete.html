@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Delete {{ name }} · {{ crate::app_name() }}{% endblock %}
+{% block page %}machines{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header"><div><div class="crumbs"><a href="/">Machines</a> / <a href="/machines/{{ name }}">{{ name }}</a></div><h1>Delete <code>{{ name }}</code>?</h1></div></div>
+<section class="card">
+  <div class="card-body stack">
+    <div class="alert alert-warn"><p>Running tasks are drained first. The machine's runtimes are removed from Multica; this fails while agents
+    are still assigned to them. Volumes are {% if keep_volumes %}kept{% else %}deleted{% endif %}.</p></div>
+    <form method="post" action="/machines/{{ name }}/delete" class="form-actions">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button type="submit" class="danger">Delete machine</button> <a href="/machines/{{ name }}">Cancel</a>
+    </form>
+  </div>
+</section>
+{% endblock %}

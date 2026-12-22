@@ -1,0 +1,81 @@
+{# content of the usage page, loaded from /usage/data #}
+{% macro limit_group(g) %}
+<div class="limit-group">
+  <div class="limit-head"><span class="mono">{{ g.via }}</span>{% if g.is_error %}<span class="error">{{ g.note }}</span>{% else %}<span class="hint">{{ g.note }}</span>{% endif %}</div>
+  {% for w in g.windows %}
+  <div class="limit-row">
+    <span class="label">{{ w.label }}</span>
+    <progress class="meter{% if !w.level.is_empty() %} {{ w.level }}{% endif %}" value="{{ w.percent }}" max="100"></progress>
+    <strong>{{ w.percent_text }}</strong>
+    <small class="hint">{{ w.hint }}</small>
+  </div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% if !subscriptions.is_empty() %}
+<section class="card">
+  <div class="card-header"><div><h2>Subscriptions</h2><p class="hint">Each credential key once; subscriptions sharing it are listed together.</p></div><span class="count">{{ subscriptions.len() }}</span></div>
+  <ul class="item-list">
+  {% for s in subscriptions %}
+    <li class="item">
+      <div class="agent-avatar provider-{{ s.avatar_harness() }}" aria-hidden="true">{{ s.avatar_char() }}</div>
+      <div class="item-main stack">
+        <div class="item-title">{% for n in s.names %}{% if !loop.first %}, {% endif %}<strong>{{ n.name }}</strong> <span class="tag">{{ n.cli }}</span>{% endfor %}</div>
+        {% if let Some(n) = s.note %}<p class="hint">{{ n }}</p>{% endif %}
+        {% for (label, g) in s.groups %}<div class="usage-section"><div class="usage-head"><h3>{{ label }}</h3></div><div class="limit-groups">{% call limit_group(g) %}{% endcall %}</div></div>{% endfor %}
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if machine_count == 0 %}
+<section class="card"><div class="card-body"><p class="hint">No machines yet; create one to see its own CLI logins.</p></div></section>
+{% else %}{% if subscriptions.is_empty() && machines.is_empty() %}
+<section class="card"><div class="card-body"><p class="hint">No plan limits to show: no subscription and no CLI login on your machines has them.</p></div></section>
+{% endif %}{% endif %}
+
+{% for m in machines %}
+<section class="card">
+  <div class="card-header">
+    <div>
+      <h2><a href="/machines/{{ m.machine }}">{{ m.display_name }}</a></h2>
+      <p class="hint"><code>{{ m.machine }}</code> · CLI logins on this machine</p>
+    </div>
+  </div>
+  <div class="card-body">
+  {% if let Some(note) = m.note %}
+    <p class="hint">{{ note }}</p>
+  {% else %}
+  {% if let Some(error) = m.error %}
+    <p class="hint error">{% if error == "machine not available" %}Machine not available.{% else %}Usage unavailable: {{ error }}.{% endif %}</p>
+  {% else %}
+    {% if m.claude_error.is_some() || !m.claude.is_empty() %}
+    <div class="usage-section">
+      <div class="usage-head"><h3>Claude Code</h3></div>
+      {% if let Some(e) = m.claude_error %}<p class="hint error">{{ e }}</p>{% endif %}
+      <div class="limit-groups">
+        {% for g in m.claude %}
+        {% call limit_group(g) %}{% endcall %}
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+    {% if m.go_error.is_some() || !m.go.is_empty() %}
+    <div class="usage-section">
+      <div class="usage-head"><h3>OpenCode Go</h3></div>
+      {% if let Some(e) = m.go_error %}<p class="hint error">{{ e }}</p>{% endif %}
+      <div class="limit-groups">
+        {% for g in m.go %}
+        {% call limit_group(g) %}{% endcall %}
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  {% endif %}
+  {% endif %}
+  </div>
+</section>
+{% endfor %}

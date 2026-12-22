@@ -1,0 +1,44 @@
+# Implementation status
+
+What the code does today and what is still open. History lives in the git log and issue tracker.
+
+## Implemented
+
+| Area | Notes |
+|---|---|
+| CRDs | `Account`, `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`, `SharedAgentProfile`, `SharedUserGroup`; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated (a test fails when stale) |
+| Configuration | `FLEET_*` variables with defaults and validation in `crates/api/src/config.rs`; chart values map into the `<release>-config` ConfigMap |
+| Account reconcile | Namespace, ServiceAccount, default-deny NetworkPolicies, quota (`pods`, `limits.cpu/memory`; no PVC count), key Secret copy, agent-profile copy with MCP servers/shared skill sets, per-account `handoff` PVC by the installation handoff mode (RWX `handoff`, RWO `handoff-rwo`, none); admin block/unblock (`blocked`, `blockedReason`, `forceStop`) enforced by the machine controller and portal gate |
+| Machine reconcile | Per-machine RWO PVCs (`home`, `data`, `docker` block device), Service, egress NetworkPolicy from profile presets, fleet-agent token Secret, StatefulSet, status/conditions, drain/update/delete, mounting the shared handoff PVC |
+| Storage and retention | Grow-only controller-owned PVCs, `Retain`/`Delete` reclaim, release markers and expiry sweep, portal "delete now" for kept volumes |
+| Agent profiles | One account Secret with `<name>.json` (`vars`, `mcpServers`, `skillsets`); an agent picks none/one/several in the `agents.map` entry (with subscription/shared provider, handoff and auto-compact thresholds); variables/MCP/skills are merged per task |
+| MCP servers and shared skill sets | Declarative `McpServer` and `SharedSkillset` in `fleet-system` filtered by OIDC groups; inline skill sets or Git-backed `source.git` (HTTPS public or token/bearer auth Secret, configurable interval default `1h`, resolved cache ConfigMap, sync status/commit); users can add personal HTTP MCP servers; shared sets are copied into account profiles for allowed groups |
+| Shared agent profiles | Declarative `SharedAgentProfile` in `fleet-system` (vars, Secret-backed `secretVars`, MCP servers, skill sets) filtered by OIDC groups, written to `env-profiles` as `<name>.json`; users' own profiles go there as `user-<name>.json`; portal lists them read-only and agents pick them |
+| Agent sharing | Declarative `SharedUserGroup` in `fleet-system` (members by email, offered by OIDC groups) and personal groups (`user-<name>`, `user-groups.map`); an agent is private or shared with one group (`group` in the agents map); the account controller sets the agent's Multica invocation permission (`public_to` + `member` targets, `private` when the group is gone) on every reconcile and reports it as the Account's `AgentSharing` condition |
+| Pi/OMP shared providers | Declarative `PiSharedProvider` resources with group access, key Secret/placeholder handling, model catalogs written to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml`, selectable on the Agents page |
+| Machine image | Built from public bases (`images/machine`): Multica daemon, Claude Code/Codex/Pi/OMP, OmniSession, Docker, Nix, Chrome/Playwright, Azure CLI + Azure DevOps extension (PAT only via `AZURE_DEVOPS_EXT_PAT`, no `az login`), bubblewrap sandbox, thin rootfs shims |
+| Auto-compact threshold | Dedicated per-agent field (`80%` or tokens, empty = CLI default; auto compact always on), translated at task start for Claude Code, Codex, Pi and Oh My Pi (`crates/fleet-agent/src/compact.rs`). Not yet cluster-tested |
+| Session handoff | Handoff mode `rwx` (default) / `rwo` (RWO PVC, machines co-located on one node) / `local` (per machine) / `off`, installation-wide only, fixed for the deployment, no mode switching (HOME-60). Per-account RWX store (`/mnt/fleet-handoff`): immutable per-task ledger records, task-exit OmniSession bundle/transcript/repo snapshots (untracked files included, errors in `errors.jsonl`), task-start direct (`omni resume --materialize-only --allow-workspace-mismatch` + CLI arg adapters/Codex stdio proxy) or indirect (digest + transcript + `fleet-history`); dedicated per-agent threshold field (`HANDOFF_DIRECT_MAX_TOKENS`, fallback 150000); `AGENT_SANDBOX_HANDOFF=auto\|indirect\|off`; errors never fail tasks. Not yet cluster-tested |
+| Repo cache credentials | `multica repo checkout` lends the task's own git credential to the daemon's repo cache for that one repository while the checkout runs (`fleet-agent multica-cli` wrapper + `fleet-agent git-credential` helper, per-URL lock, no machine token); before a task starts, `env-profile` registers and checks out the project's git repository resources (any host: GitHub, GitLab, Gitea, Forgejo, …), skipping existing checkouts (`docs/architecture.md`) |
+| fleet-agent | Bearer-token HTTP server inside the machine: status, drain, disk, stats, usage, tasks, workspaces, login files, maintenance, terminal WebSocket, file upload; Rust task-start shims (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`) |
+| Connect with SSO | Optional per provider (`multicaLogin`, optional `autoStart`): Multica key created through Multica's own OAuth login (`/auth/google` + `POST /api/tokens`, no expiry), email always checked, replaced portal-created keys revoked; pasted keys unchanged (HOME-65) |
+| Portal auth and pages | OIDC code flow + PKCE/nonce, verified ID token, encrypted session cookie, CSRF, strict CSP, admin gate; machines, terminal, agents list + agent detail (Activity tab with live stream, effective env vars, MCP servers, skills; model picker, thinking level, handoff threshold), agent profiles, MCP, skills, subscriptions, usage, audit, admin (incl. account block/unblock), read-only machine profiles; blocked accounts denied on every route/login |
+| Usage and plan limits | `plan-limits` crate asks Claude and OpenCode Go windows; portal shows subscription limits first, then machine own logins via `fleet-agent /v1/usage`; Claude rate-limit-header fallback; optional portal/machine probe configuration |
+| Activity and metrics | Machine Overview usage charts from `fleet-agent` `/v1/stats`; live agent activity stream; context window usage of running tasks for all five CLIs (machine page, agents list, agent Activity tab; not yet cluster-tested); controller `/healthz`, `/readyz`, Prometheus `/metrics`, optional ServiceMonitor/PrometheusRule |
+| Backups and audit | Tool-agnostic PVC labels/annotations and per-PVC YAML objects for any backup controller, restic credentials per PVC from one Secret, mover egress policy, account namespace metadata, `{NAME}` placeholders, restore on create (`dataSourceRef`, `Machine.spec.restoreFrom`, portal choice), `Machine.status.backups` with portal card, metric and `FleetBackupStale` alert, in-place restore (`spec.restoreRequest`, admin *Restore home…*), optional `forgetOnDelete` Job; audit JSONL with rotation and expiry; own `/audit` page |
+| Chart, CI and Renovate | Helm chart with CRDs, RBAC, NetworkPolicies, portal/controller/optional ingress/CA/metrics/backup parts; CI runs fmt, clippy, tests, cargo-deny, helm lint/template, shellcheck, image builds; Renovate tracks crates/actions/base images/Dockerfile tool versions with native auto-merge after required checks |
+
+## Open points
+
+| Point | What it would take |
+|---|---|
+| **Codex plan limits** | Codex subscriptions currently show no usage source; add a collector to `plan-limits`, credential lookup in portal/`fleet-agent`, and a Codex section on the Usage page |
+| **Cold-resume guard beyond Claude** | Rootfs guard shims exist for every CLI, but cache lifetime/model-switch decline logic is implemented only for Claude Code; other CLIs pass through their guard |
+| **Portal metrics/dashboards** | Portal has no Prometheus metrics or Grafana dashboard yet (logins, Multica latency, fleet-agent errors) |
+| **Controller leader election** | Controller runs one replica with `Recreate`; a `Lease` would allow two replicas through node drains |
+| **OIDC chart helper** | OIDC providers are plain entries in chart values; no CRD integration for identity-provider clients |
+| **Cluster-side installation** | Storage classes, registry mirror, NetworkPolicies and identity-provider setup live in the cluster repository, applied by hand |
+| **Per-task pods (`worker mode`)** | Needs an upstream Multica change; not scheduled |
+| **Automated e2e / kind test** | Unit and mock-API tests are broad but do not start real pods; cluster checks remain a human step |
+| **Kept volume reuse** | Same-name machines reuse kept PVCs implicitly; there is no portal action to reuse them for a different machine name |
+| **Audit log shipping/tamper protection** | Audit JSONL stays on a PVC with local rotation/pruning; no forwarding or tamper protection |

@@ -1,0 +1,91 @@
+{{- /* The controller and portal use the release namespace as the system namespace for the
+       Account CRs, key Secrets, OIDC client secrets and shared profiles. */}}
+{{- if not .Values.multica.serverUrl }}{{ fail "multica.serverUrl is required" }}{{ end }}
+{{- if not (has .Values.storage.dataVolumeMode (list "Filesystem" "Block")) }}{{ fail "storage.dataVolumeMode must be Filesystem or Block" }}{{ end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+data:
+  {{- $v := .Values }}
+  {{- $cfg := dict
+    "FLEET_SYSTEM_NAMESPACE" .Release.Namespace
+    "FLEET_MULTICA_SERVER_URL" $v.multica.serverUrl
+    "FLEET_MULTICA_APP_URL" $v.multica.appUrl
+    "FLEET_APP_NAME" $v.portal.appName
+    "FLEET_PORTAL_REQUIRE_EMAIL_MATCH" $v.portal.requireEmailMatch
+    "FLEET_PORTAL_MACHINE_LOG_LINES" $v.portal.machineLogLines
+    "FLEET_PORTAL_CLAUDE_LIMITS_URL" $v.portal.claudeLimitsUrl
+    "FLEET_PORTAL_OPENCODE_GO_URL" $v.portal.opencodeGoUrl
+    "FLEET_PORTAL_CLAUDE_PROBE_URL" $v.portal.claudeProbeUrl
+    "FLEET_PORTAL_CLAUDE_PROBE_MODEL" $v.portal.claudeProbeModel
+    "FLEET_PORTAL_AUDIT_MAX_FILE_SIZE" $v.portal.auditLog.maxFileSize
+    "FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE" $v.portal.auditLog.maxTotalSize
+    "FLEET_MACHINE_IMAGE" $v.machine.image
+    "FLEET_MACHINE_RUNTIME_CLASS" $v.machine.runtimeClass
+    "FLEET_MACHINE_KATA_RUNTIME_CLASSES" (include "fleet.join" $v.machine.kataRuntimeClasses)
+    "FLEET_DEFAULT_MAX_MACHINES_PER_USER" $v.machine.maxMachinesPerUser
+    "FLEET_DEFAULT_MAX_CONCURRENT_TASKS" $v.machine.maxConcurrentTasks
+    "FLEET_DEFAULT_MACHINE_CPU_REQUEST" $v.machine.resources.cpuRequest
+    "FLEET_DEFAULT_MACHINE_CPU_LIMIT" $v.machine.resources.cpuLimit
+    "FLEET_DEFAULT_MACHINE_MEMORY_REQUEST" $v.machine.resources.memoryRequest
+    "FLEET_DEFAULT_MACHINE_MEMORY_LIMIT" $v.machine.resources.memoryLimit
+    "FLEET_MAX_MACHINE_CPU_LIMIT" $v.machine.maximums.cpuLimit
+    "FLEET_MAX_MACHINE_MEMORY_LIMIT" $v.machine.maximums.memoryLimit
+    "FLEET_MAX_STORAGE_DATA_SIZE" $v.machine.maximums.dataSize
+    "FLEET_MACHINE_START_TIMEOUT" $v.machine.startTimeout
+    "FLEET_MACHINE_UPDATE_WAIT" $v.machine.updateWait
+    "FLEET_MACHINE_DRAIN_TIMEOUT" $v.machine.drainTimeout
+    "FLEET_MACHINE_MAX_PARALLEL_UPDATES" $v.machine.maxParallelUpdates
+    "FLEET_STORAGE_CLASS" $v.storage.storageClassName
+    "FLEET_DOCKER_STORAGE_CLASS" $v.storage.dockerStorageClassName
+    "FLEET_DATA_VOLUME_MODE" $v.storage.dataVolumeMode
+    "FLEET_DATA_STORAGE_CLASS" $v.storage.dataStorageClassName
+    "FLEET_STORAGE_HOME_SIZE" $v.storage.sizes.home
+    "FLEET_STORAGE_DATA_SIZE" $v.storage.sizes.data
+    "FLEET_STORAGE_DOCKER_SIZE" $v.storage.sizes.docker
+    "FLEET_HANDOFF_STORAGE_CLASS" $v.storage.handoffStorageClassName
+    "FLEET_HANDOFF_RWO_STORAGE_CLASS" $v.storage.handoffRwoStorageClassName
+    "FLEET_HANDOFF_MODE" $v.handoff.mode
+    "FLEET_HANDOFF_SIZE" $v.storage.sizes.handoff
+    "FLEET_RETENTION_HANDOFF" $v.handoff.retention
+    "FLEET_HANDOFF_MAX_RUNS" $v.handoff.maxRuns
+    "FLEET_HANDOFF_DIRECT_MAX_TOKENS" $v.handoff.directMaxTokens
+    "FLEET_HANDOFF_PVC_LABELS" (include "fleet.jsonMap" $v.handoff.pvcLabels)
+    "FLEET_HANDOFF_PVC_ANNOTATIONS" (include "fleet.jsonMap" $v.handoff.pvcAnnotations)
+    "FLEET_STORAGE_RECLAIM_POLICY" $v.storage.reclaimPolicy
+    "FLEET_SHELL_USERS" $v.shell.users
+    "FLEET_SHELL_ADMINS" $v.shell.admins
+    "FLEET_SHELL_IDLE_TIMEOUT" $v.shell.idleTimeout
+    "FLEET_LOGIN_COMMANDS" (include "fleet.join" $v.loginCommands)
+    "FLEET_RETENTION_TASK_DIRS_COMPLETED" $v.retention.taskDirsCompleted
+    "FLEET_RETENTION_TASK_DIRS_ARTIFACTS" $v.retention.taskDirsArtifacts
+    "FLEET_RETENTION_TASK_DIRS_IDLE_CHAT" $v.retention.taskDirsIdleChat
+    "FLEET_RETENTION_AUDIT_LOG" $v.retention.auditLog
+    "FLEET_RETENTION_VOLUMES" $v.retention.volumes
+    "FLEET_CONTROLLER_LISTEN" (printf "0.0.0.0:%v" $v.controller.metricsPort)
+    "FLEET_BACKUP_VOLUMES" (include "fleet.join" $v.backup.volumes)
+    "FLEET_BACKUP_PVC_LABELS" (include "fleet.jsonMap" $v.backup.pvcLabels)
+    "FLEET_BACKUP_PVC_ANNOTATIONS" (include "fleet.jsonMap" $v.backup.pvcAnnotations)
+    "FLEET_BACKUP_EXCLUDE_PVC_LABELS" (include "fleet.jsonMap" $v.backup.excludeLabels)
+    "FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS" (include "fleet.jsonMap" $v.backup.excludeAnnotations)
+    "FLEET_BACKUP_OBJECTS" $v.backup.objects
+    "FLEET_BACKUP_SECRET_REF" $v.backup.secretRef
+    "FLEET_BACKUP_REPOSITORY" $v.backup.repository
+    "FLEET_BACKUP_EGRESS" (include "fleet.jsonMap" $v.backup.egress)
+    "FLEET_BACKUP_MOVER_POD_LABELS" (include "fleet.jsonMap" $v.backup.moverPodLabels)
+    "FLEET_BACKUP_RESTORE_OBJECTS" $v.backup.restore.objects
+    "FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS" $v.backup.restore.inPlaceObjects
+    "FLEET_BACKUP_FORGET_ON_DELETE" $v.backup.forgetOnDelete
+    "FLEET_BACKUP_FORGET_IMAGE" $v.backup.forgetImage
+    "FLEET_BACKUP_RESTORE_DATA_SOURCE_REF" (include "fleet.jsonMap" $v.backup.restore.dataSourceRef)
+    "FLEET_ACCOUNT_NAMESPACE_LABELS" (include "fleet.jsonMap" $v.accountNamespace.labels)
+    "FLEET_ACCOUNT_NAMESPACE_ANNOTATIONS" (include "fleet.jsonMap" $v.accountNamespace.annotations)
+  }}
+  {{- $cfg = merge (deepCopy $v.extraConfig) $cfg }}
+  {{- range $k, $val := $cfg }}
+  {{- if or (kindIs "bool" $val) (kindIs "float64" $val) (kindIs "int64" $val) $val }}
+  {{ $k }}: {{ $val | toString | quote }}
+  {{- end }}
+  {{- end }}

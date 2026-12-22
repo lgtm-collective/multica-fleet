@@ -1,0 +1,7 @@
+#!/bin/sh
+# MULTICA_OMP_PATH target: cold-resume guard for omp (fleet-agent cold-resume).
+if [ -n "${COLD_RESUME_NEXT_OMP:-}" ]; then
+  export COLD_RESUME_NEXT="${COLD_RESUME_NEXT_OMP}"
+fi
+export COLD_RESUME_CLI=omp
+exec /usr/local/bin/fleet-agent cold-resume "$@"

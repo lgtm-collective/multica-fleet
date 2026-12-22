@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% block title %}Admin · {{ crate::app_name() }}{% endblock %}
+{% block page %}admin{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Admin</h1>
+    <p>All accounts and machines, cluster capacity and the audit log.</p>
+  </div>
+  <div class="actions"><a class="button secondary" href="/audit">Audit log</a></div>
+</div>
+
+<div class="stats">
+  <div class="card stat"><div class="label">Accounts</div><div class="value">{{ accounts.len() }}</div></div>
+  <div class="card stat"><div class="label">Machines</div><div class="value">{{ machines.len() }}</div></div>
+  <div class="card stat"><div class="label">Machine profiles</div><div class="value">{{ profiles.len() }}</div></div>
+  <div class="card stat"><div class="label">Nodes</div><div class="value">{{ nodes.len() }}</div></div>
+</div>
+
+<nav class="tabs" data-tabs role="tablist">
+  <button type="button" role="tab" data-tab="accounts">Accounts<span class="count">{{ accounts.len() }}</span></button>
+  <button type="button" role="tab" data-tab="machines">Machines<span class="count">{{ machines.len() }}</span></button>
+  <button type="button" role="tab" data-tab="profiles">Machine profiles<span class="count">{{ profiles.len() }}</span></button>
+  <button type="button" role="tab" data-tab="images">Machine images<span class="count">{{ prefetch.images.len() }}</span></button>
+  <button type="button" role="tab" data-tab="mcp">MCP servers<span class="count">{{ mcp.len() }}</span></button>
+  <button type="button" role="tab" data-tab="capacity">Capacity<span class="count">{{ nodes.len() }}</span></button>
+</nav>
+
+<section class="card" data-tab-panel="accounts">
+  <div class="card-header"><div><h2>Accounts</h2><p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p></div></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th><th>Block</th></tr></thead>
+    <tbody>
+    {% for a in accounts %}
+    <tr><td><code>{{ a.name }}</code></td><td>{{ a.email }}</td><td>{{ a.machines }}</td><td>{{ a.ready }}</td>
+      <td><form method="post" action="/admin/accounts/{{ a.name }}" class="actions">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input class="narrow" name="max_machines" value="{{ a.max_machines }}" size="3" inputmode="numeric" placeholder="{{ default_max }}">
+        <select name="shell">{% for v in ["default", "on", "off"] %}<option value="{{ v }}"{% if a.shell == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+        <button class="secondary" type="submit">Save</button>
+      </form></td>
+      <td>{% if a.blocked %}
+        <span class="badge bad">blocked</span>{% if !a.blocked_reason.is_empty() %} <small class="cell-sub">{{ a.blocked_reason }}</small>{% endif %}{% if a.force_stop %} <small class="cell-sub">force stopped</small>{% endif %}
+        <div class="actions">
+          <form method="post" action="/admin/accounts/{{ a.name }}/unblock"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Unblock</button></form>
+          {% if !a.force_stop %}<form method="post" action="/admin/accounts/{{ a.name }}/block"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Force stop now</button></form>{% endif %}
+        </div>
+      {% else %}
+        <form method="post" action="/admin/accounts/{{ a.name }}/block" class="actions">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <button class="secondary danger" type="submit">Block</button>
+        </form>
+      {% endif %}</td></tr>
+    {% else %}<tr><td colspan="6" class="empty">No accounts.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" data-tab-panel="machines">
+  <div class="card-header"><h2>Machines</h2></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Account</th><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th></th></tr></thead>
+    <tbody>
+    {% for m in machines %}
+    <tr><td><code>{{ m.account }}</code></td><td><span class="cell-title">{{ m.row.display_name }}</span><small class="cell-sub"><code>{{ m.row.name }}</code></small></td>
+      <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if m.blocked %} <span class="badge bad">account blocked</span>{% endif %}{% if let Some(p) = m.row.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}{% if !m.restore.is_empty() %}<small class="cell-sub">Restore {{ m.restore }}</small>{% endif %}</td>
+      <td>{{ m.row.node }}</td><td>{{ m.row.tasks }}</td><td>{{ m.row.resources }}</td>
+      <td><div class="actions end">
+        {% if !m.blocked %}<form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/{% if m.row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">{% if m.row.paused %}Resume{% else %}Pause{% endif %}</button></form>{% endif %}
+        {% if restore_in_place %}{% if m.restoring %}<form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/restore-cancel"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Cancel restore</button></form>{% else %}<button type="button" class="secondary" data-open-dialog="restore-{{ m.namespace }}-{{ m.row.name }}">Restore home…</button>{% endif %}{% endif %}
+        <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+      </div>
+      {% if restore_in_place && !m.restoring %}
+      <dialog id="restore-{{ m.namespace }}-{{ m.row.name }}" class="modal">
+        <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/restore" class="modal-card">
+          <header class="modal-head">
+            <h2>Restore home <code>{{ m.row.name }}</code></h2>
+            <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+          </header>
+          <div class="modal-body stack">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <p class="hint">Stops the machine, overwrites its backed-up volumes with the backup and starts it again.</p>
+            <label>As of (UTC, empty = latest backup) <input type="datetime-local" name="as_of"></label>
+            <label>From <small>self or another machine of the account</small> <input name="from" value="self" maxlength="30"></label>
+          </div>
+          <footer class="modal-foot">
+            <button type="button" class="secondary" data-close-dialog>Cancel</button>
+            <button class="danger" type="submit">Restore now</button>
+          </footer>
+        </form>
+      </dialog>
+      {% endif %}
+      </td></tr>
+    {% else %}<tr><td colspan="7" class="empty">No machines.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" data-tab-panel="profiles">
+  <div class="card-header"><div><h2>Machine profiles</h2><p class="hint">Declarative: manage <code>MachineProfile</code> resources in <code>fleet-system</code> with kubectl / GitOps (<code>kubectl -n fleet-system get machineprofiles</code>). The portal never writes them.</p></div><a class="button secondary" href="/profiles">Details</a></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Image</th><th>Runtime class</th><th>Docker</th><th>State</th></tr></thead>
+    <tbody>
+    {% for p in profiles %}
+    <tr><td><code>{{ p.name }}</code>{% if !p.description.is_empty() %}<small class="cell-sub">{{ p.description }}</small>{% endif %}</td><td><code>{{ p.image }}</code></td><td><code>{{ p.runtime_class }}</code></td>
+      <td>{% if p.docker %}yes{% else %}no{% endif %}</td>
+      <td>{% match p.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad">invalid</span><small class="cell-sub error">{{ e }}</small>{% endmatch %}</td>
+      </tr>
+    {% else %}<tr><td colspan="5" class="empty">No machine profiles; users need at least one (see <code>docs/operations.md</code>).</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" id="images" data-tab-panel="images">
+  <div class="card-header"><div><h2>Machine images</h2><p class="hint">Pulls a machine image onto every node now, so the next machine start or update does not wait for the download. One DaemonSet per image (<code>machine-image-prefetch-…</code> in <code>fleet-system</code>) keeps the image on the nodes; prefetch again after a new image was published.</p></div>
+    <div class="actions">
+      <form method="post" action="/admin/prefetch/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">{% if prefetch.any_running() %}Prefetch all again{% else %}Prefetch all{% endif %}</button></form>
+      {% if prefetch.any_running() %}<form method="post" action="/admin/prefetch/stop"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">Remove all</button></form>{% endif %}
+    </div></div>
+  <ul class="item-list">
+  {% for i in prefetch.images %}
+    <li class="item"><div class="item-main"><div class="image-row">
+      <div><code class="wrap">{{ i.image }}</code>
+        <small class="cell-sub">{% match i.nodes %}{% when Some with ((want, ready)) %}{% if i.done() %}<span class="badge ok">done</span> on {{ ready }} of {{ want }} nodes{% else %}<span class="badge warn">pulling</span> {{ ready }} of {{ want }} nodes ready{% endif %}{% if !i.started.is_empty() %} · started {{ i.started }}{% endif %} · <a href="/admin#images">refresh</a>{% when None %}<span class="badge idle">not prefetched</span>{% endmatch %}</small></div>
+      <div class="actions">
+        <form method="post" action="/admin/prefetch/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="image" value="{{ i.image }}"><button type="submit" class="secondary">{% if i.nodes.is_some() %}Prefetch again{% else %}Prefetch{% endif %}</button></form>
+        {% if i.nodes.is_some() %}<form method="post" action="/admin/prefetch/stop"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="image" value="{{ i.image }}"><button type="submit" class="secondary">Remove</button></form>{% endif %}
+      </div></div></div></li>
+  {% else %}<li class="item"><p class="hint">No machine images in use.</p></li>{% endfor %}
+  </ul>
+</section>
+
+<section class="card" data-tab-panel="mcp">
+  <div class="card-header"><div><h2>MCP servers</h2><p class="hint">Declarative: <code>McpServer</code> resources in <code>fleet-system</code> (<code>kubectl -n fleet-system get mcpservers</code>). Users in one of a server's groups can add it to their agent profiles; there is no MCP configuration in the web UI.</p></div><span class="count">{{ mcp.len() }}</span></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Type</th><th>Groups</th><th>Needs</th><th>State</th></tr></thead>
+    <tbody>
+    {% for m in mcp %}
+    <tr><td><code>{{ m.name }}</code>{% if !m.description.is_empty() %}<small class="cell-sub">{{ m.description }}</small>{% endif %}</td><td>{{ m.kind }}</td>
+      <td>{% for g in m.groups %}<span class="tag">{{ g }}</span> {% else %}<span class="hint">everyone</span>{% endfor %}</td>
+      <td>{% for n in m.needs %}<code>{{ n }}</code> {% else %}<span class="hint">–</span>{% endfor %}</td>
+      <td>{% match m.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad">invalid</span><small class="cell-sub error">{{ e }}</small>{% endmatch %}</td></tr>
+    {% else %}<tr><td colspan="5" class="empty">No MCP servers yet.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" data-tab-panel="capacity">
+  <div class="card-header"><h2>Capacity</h2></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Node</th><th>Machines</th><th>CPU requested / allocatable</th><th>Memory requested / allocatable</th></tr></thead>
+    <tbody>
+    {% for n in nodes %}<tr><td><code>{{ n.name }}</code></td><td>{{ n.machines }}</td><td>{{ n.cpu }}</td><td>{{ n.memory }}</td></tr>
+    {% else %}<tr><td colspan="4" class="empty">No nodes visible.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+
+{% endblock %}

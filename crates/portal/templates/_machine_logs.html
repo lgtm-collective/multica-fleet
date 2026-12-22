@@ -1,0 +1,14 @@
+<div class="card-body">
+  <div class="log-toolbar">
+    <span class="hint">Last {{ tail_lines }} lines of this machine's container log (entrypoint, fleet-agent and the Multica daemon). The download contains the full current pod log.</span>
+    <span class="actions">
+      <button type="button" class="secondary" hx-get="/machines/{{ machine }}/logs" hx-target="#machine-log" hx-swap="innerHTML">Refresh</button>
+      {% if error.is_none() && !log.is_empty() %}<button type="button" class="secondary" data-copy="#machine-log-text">Copy log</button>{% endif %}
+      <a class="button secondary" href="/machines/{{ machine }}/logs/download" download>Download log</a>
+    </span>
+  </div>
+  {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+  {% if error.is_none() %}
+    {% if log.is_empty() %}<p class="hint">No log output yet.</p>{% else %}<pre class="log-view" id="machine-log-text">{{ log }}</pre>{% endif %}
+  {% endif %}
+</div>

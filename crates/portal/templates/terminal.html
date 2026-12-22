@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ label }} · {{ machine }} · {{ crate::app_name() }}{% endblock %}
+{% block page %}machines{% endblock %}
+{% block main_class %} content-wide{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <div class="crumbs"><a href="/">Machines</a> / <a href="/machines/{{ machine }}">{{ machine }}</a> / terminal</div>
+    <h1><code>{{ label }}</code> on {{ machine }}</h1>
+  </div>
+  {% if not_running.is_none() %}<span class="badge ok" id="terminal-state">connected</span>{% endif %}
+</div>
+{% if let Some(phase) = not_running %}
+<div class="alert alert-error terminal-down" role="alert">
+  <h2>Machine {{ machine }} is not running</h2>
+  <p>Its state is <strong>{{ phase }}</strong>, so no terminal can be opened. Start or resume the machine and wait until it is online, then open the terminal again.</p>
+  <div class="actions"><a class="button" href="/machines/{{ machine }}">Back to {{ machine }}</a></div>
+</div>
+{% else %}
+{% if label == "claude" %}<div class="alert alert-info token-help" id="token-help">
+  <p>This prints a long-lived token and stores nothing. When it appears, the token buttons show up here; the token is only read in this browser, never sent to the portal. <strong>Copy token &amp; go back</strong> returns to the subscription dialog with the token filled in.</p>
+  <div class="token-actions">
+    <span id="token-actions" class="token-actions" hidden><button type="button" id="copy-token-back" data-href="/subscriptions?resume=1&amp;login={{ label }}">Copy token &amp; go back</button><button type="button" class="secondary" id="copy-token">Copy token</button></span>
+    <a class="button secondary" href="/subscriptions?resume=1&amp;login={{ label }}">Back to the subscription</a>
+  </div>
+</div>{% endif %}
+<link rel="stylesheet" href="/static/xterm.css?v={{ crate::asset_version() }}">
+<div id="terminal" data-ws="{{ ws_path }}"></div>
+<script src="/static/xterm.js?v={{ crate::asset_version() }}" defer></script>
+<script src="/static/xterm-addon-fit.js?v={{ crate::asset_version() }}" defer></script>
+<script src="/static/terminal.js?v={{ crate::asset_version() }}" defer></script>
+{% endif %}
+{% endblock %}
