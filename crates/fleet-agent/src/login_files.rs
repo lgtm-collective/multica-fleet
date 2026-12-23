@@ -46,6 +46,18 @@ fn jwt_exp(token: &str) -> Option<f64> {
     doc.get("exp").and_then(Value::as_f64)
 }
 
+/// A login entry whose short-lived access token the CLI re-mints on its own, so an expired
+/// `expires` says nothing about the login: Pi's and Oh My Pi's GitHub Copilot entry (github.com
+/// and GHE.com alike) keeps the non-rotating GitHub OAuth token in `refresh` and exchanges it for
+/// a ~30 min Copilot token (`access`) whenever that has run out.
+fn renews_itself(key: &str, entry: &Value) -> bool {
+    key == "github-copilot"
+        && entry
+            .get("refresh")
+            .and_then(Value::as_str)
+            .is_some_and(|r| !r.is_empty())
+}
+
 fn collect_expiries(v: &Value, out: &mut Vec<f64>) {
     match v {
         Value::Object(map) => {
@@ -59,8 +71,10 @@ fn collect_expiries(v: &Value, out: &mut Vec<f64>) {
                     out.push(e);
                 }
             }
-            for child in map.values() {
-                collect_expiries(child, out);
+            for (key, child) in map {
+                if !renews_itself(key, child) {
+                    collect_expiries(child, out);
+                }
             }
         }
         Value::Array(items) => {
@@ -214,6 +228,17 @@ mod tests {
         assert_eq!(inspect(1000.0, &codex), Ok((Some(4_000_000.0), false)));
         assert_eq!(inspect(5_000_000.0, &codex), Ok((Some(4_000_000.0), true)));
         assert!(inspect(0.0, "not json").is_err());
+        // GitHub Copilot (here GHE.com): the Copilot token expires every ~30 min and Pi mints a
+        // new one from the GitHub token, so an idle login is not expired
+        let copilot = r#"{"github-copilot":{"type":"oauth","refresh":"ghu_x","access":"tid=1;exp=1","expires":2000000,"enterpriseUrl":"acme.ghe.com"}}"#;
+        assert_eq!(inspect(3_000_000.0, copilot), Ok((None, false)));
+        let both = r#"{"github-copilot":{"type":"oauth","refresh":"ghu_x","access":"t","expires":2000000},
+                       "anthropic":{"type":"oauth","access":"a","refresh":"r","expires":2500000}}"#;
+        assert_eq!(inspect(3_000_000.0, both), Ok((Some(2_500_000.0), true)));
+        // without the GitHub token nothing can renew it
+        let broken =
+            r#"{"github-copilot":{"type":"oauth","refresh":"","access":"t","expires":2000000}}"#;
+        assert_eq!(inspect(3_000_000.0, broken), Ok((Some(2_000_000.0), true)));
     }
 
     #[test]

@@ -246,6 +246,24 @@ Codex's). The Subscriptions page and the Agents dialog show "login expired – l
 machine and becomes outdated after the first refresh; "take from machine" refreshes it, which
 matters when a machine is recreated.
 
+**GitHub Copilot (github.com and GHE.com enterprises).** Pi and Oh My Pi log in to GitHub Copilot
+themselves; it is a Pi/Oh My Pi login-file subscription, no separate CLI. In the login terminal run
+`/login` → GitHub Copilot; it asks for the GitHub Enterprise domain: blank for github.com (also
+organisations of a GitHub Enterprise Cloud enterprise on github.com), the enterprise's domain for
+GHE.com data residency (e.g. `acme.ghe.com`). It then runs GitHub's device flow (open the shown
+URL, enter the code, authorise SSO for the organisation if it asks) and stores
+`github-copilot: {type: oauth, refresh: <GitHub OAuth token>, access: <Copilot token>, expires,
+enterpriseUrl, availableModelIds}`. GitHub Enterprise Server (self-hosted) has no Copilot login of
+its own and is not supported. Token refresh is automatic: the Copilot token lives ~30 minutes and
+the CLI exchanges the GitHub token (`https://api.<domain>/copilot_internal/v2/token`) for a new one
+whenever it has run out; the GitHub token does not rotate, so copies on several machines do not log
+each other out. The login only ends when the GitHub token is revoked or the Copilot seat is
+removed. The login expiry status therefore ignores the Copilot token's `expires` when a GitHub
+token is present (an idle Copilot login is not "expired"). The model list offers only the models
+the Copilot plan enables (`availableModelIds`, as `github-copilot/<model>`); a machine whose profile
+restricts egress must allow `github.com`/`api.github.com` (or `<domain>`/`api.<domain>`) and the
+Copilot API hosts (`*.githubcopilot.com`, `copilot-api.<domain>`).
+
 On the machine, `agent-env-profile` (`fleet-agent env-profile`) removes the login-file variable from the CLI's environment.
 When a task has a `CLAUDE_CODE_OAUTH_TOKEN` from its subscription or profiles, `agent-sandbox`
 also hides any saved `.credentials.json` (runner or per-agent) inside the sandbox, so a stale or
