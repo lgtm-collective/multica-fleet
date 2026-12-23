@@ -392,7 +392,9 @@ Docker is enabled; profile overrides of those sizes are summed the same way).
 - **Block data mode**: the one PVC has `volumeMode: Block` (class `storage.dataStorageClassName`,
   else `storage.storageClassName`) and is passed as `/dev/data-disk`; the image formats ext4 and
   mounts it at `/data`, then bind-mounts `/data/home` at `/home/agent` (`FLEET_HOME_ON_DATA`).
-  Docker data is `/data/docker` on the same ext4; the Docker disk below is not used.
+  Any Kubernetes file mounts already under `/home/agent` (profile files) are cloned into
+  `/data/home` first and attached with the recursive bind, so they are not hidden. Docker data is
+  `/data/docker` on the same ext4; the Docker disk below is not used.
 - **Requirements**: the usual RWO storage class (supports expansion); no separate block-mode class
   for Docker is needed. Block data mode still needs a block-capable class and a Kata runtime class.
 - **Backups/retention**: the single PVC is the machine's `data` volume (`<machine>-data`), so select

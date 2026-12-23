@@ -399,17 +399,18 @@ pub fn desired_keeping(
     let mut mounts = Vec::new();
     if single_disk {
         if !data_block {
-            // One filesystem PVC mounted at /data; home is its `home` subdirectory.
-            mounts.push(mount("data", "/data"));
+            // One filesystem PVC: home is its `home` subdirectory, the root is mounted at /data.
+            // Mount home first (like the split layout), before any profile file mounts below it.
             mounts.push(VolumeMount {
                 name: "data".into(),
                 mount_path: "/home/agent".into(),
                 sub_path: Some("home".into()),
                 ..Default::default()
             });
+            mounts.push(mount("data", "/data"));
         }
         // Block mode: the image mounts the device at /data and bind-mounts /data/home at
-        // /home/agent (FLEET_HOME_ON_DATA).
+        // /home/agent (FLEET_HOME_ON_DATA), preserving kubelet-mounted files below /home/agent.
     } else {
         mounts.push(mount("home", "/home/agent"));
         if !data_block {

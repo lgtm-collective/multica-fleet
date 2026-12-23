@@ -91,7 +91,8 @@ immutable mode. With `FLEET_STORAGE_LAYOUT=single` there is one `<machine>-data`
 data and Docker data (size = home + data + docker, the Docker share only while Docker is enabled):
 Filesystem mode mounts it at `/data` and `home` at `/home/agent` (subPath), Block mode passes the
 same device as `/dev/data-disk` and the image bind-mounts its `home` directory at `/home/agent`
-(`FLEET_HOME_ON_DATA`); Docker data is `/data/docker` on that disk and no `<machine>-docker` PVC or
+(`FLEET_HOME_ON_DATA`, preserving Kubernetes-mounted files under `/home/agent`); Docker data is
+`/data/docker` on that disk and no `<machine>-docker` PVC or
 `FLEET_DOCKER_DEVICE` is used. The default `split` layout keeps the three PVCs. Layout is
 installation-wide and changing it does not migrate existing PVCs. The PVCs are controller-owned (not `volumeClaimTemplates`) so their size can grow later;
 the pod references them by name. Per account, the controller also creates the shared `handoff`

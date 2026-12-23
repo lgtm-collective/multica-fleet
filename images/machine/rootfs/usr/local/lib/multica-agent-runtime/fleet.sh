@@ -9,7 +9,10 @@
 # /data inside the VM. Root phase, before the chown of /data and before fleet_docker_disk (Docker
 # data defaults to /data/docker). Never fatal: without the device /data stays the image directory.
 # Single-disk layout in Block mode (FLEET_HOME_ON_DATA): the same ext4 also holds /home/agent; its
-# `home` directory is bind-mounted there after /data is mounted. Root phase only.
+# `home` directory is mounted there after /data is mounted. Kubernetes mounts profile files under
+# /home/agent before the entrypoint runs, so those submounts are cloned into the data disk's home
+# tree first and attached with a recursive bind: a plain bind mount over /home/agent would hide them.
+# Root phase only.
 fleet_data_disk() {
   local dev=${FLEET_DATA_DEVICE:-}
   [ -n "$dev" ] || return 0
@@ -41,7 +44,25 @@ fleet_home_on_data() {
   [ -n "$dir" ] || return 0
   mkdir -p "$dir" /home/agent
   if mountpoint -q /home/agent; then return 0; fi
-  if ! mount --bind "$dir" /home/agent; then
+  # Kubelet already mounted profile files (and any other files) below /home/agent. Clone those
+  # mounts into the data disk's home tree before overmounting it, so they stay visible through the
+  # recursive bind below.
+  local mnt rel target
+  while IFS= read -r mnt; do
+    [ -n "$mnt" ] || continue
+    rel=${mnt#/home/agent/}
+    target="$dir/$rel"
+    if [ -d "$mnt" ]; then
+      mkdir -p "$target" || { warn "could not create $target"; continue; }
+    else
+      mkdir -p "$(dirname "$target")" || { warn "could not create $(dirname "$target")"; continue; }
+      [ -e "$target" ] || : > "$target"
+    fi
+    if ! mount --bind "$mnt" "$target"; then
+      warn "could not preserve mount $mnt at $target"
+    fi
+  done < <(awk '$5 ~ /^\/home\/agent\// {print $5}' /proc/self/mountinfo | sort)
+  if ! mount --rbind "$dir" /home/agent; then
     warn "bind-mounting $dir at /home/agent failed: home is not persistent"
     return 0
   fi
