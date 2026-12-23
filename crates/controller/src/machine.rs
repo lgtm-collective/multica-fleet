@@ -351,6 +351,14 @@ pub fn desired_keeping(
         // read by the machine image's entrypoint (P2): only these CLIs are offered to the daemon
         envs.push(env("FLEET_MACHINE_CLIS", eff.clis.join(",")));
     }
+    // the image fits the guest RAM into the pod's host cgroup only inside a Kata VM (memory.sh): in a
+    // runc container /sys/devices/system/memory is the node's
+    if cfg
+        .machine_kata_runtime_classes
+        .contains(&runtime_class(profile, cfg))
+    {
+        envs.push(env("FLEET_KATA_VM", "1"));
+    }
     // In the single-disk layout Docker lives under /data/docker on that disk; no separate device.
     if !single_disk && profile.docker.enabled {
         envs.push(env("FLEET_DOCKER_DEVICE", DOCKER_DEVICE));
@@ -938,6 +946,7 @@ spec:
         let pod = sts.template.spec.as_ref().unwrap();
         assert_eq!(pod.runtime_class_name.as_deref(), Some("kata-qemu"));
         assert_eq!(pod.termination_grace_period_seconds, Some(7200));
+        assert_eq!(env_of(&o, "FLEET_KATA_VM"), Some("1"));
         assert_eq!(pod.automount_service_account_token, Some(false));
         let c = container(&o);
         assert_eq!(c.security_context.as_ref().unwrap().privileged, Some(true));
@@ -1213,6 +1222,7 @@ spec:
         let p = profile("image: img:1\ndocker: {enabled: false}\nruntimeClassName: runc");
         let o = desired(&machine(""), &p, &account("{}"), &block_cfg());
         assert_eq!(data_pvc(&o).volume_mode, None);
+        assert_eq!(env_of(&o, "FLEET_KATA_VM"), None);
         assert!(validate_profile(&p, &block_cfg()).is_ok());
         let p = profile(
             "image: img:1\ndocker: {enabled: false}\nruntimeClassName: runc\nstorage: {dataVolumeMode: Block}",

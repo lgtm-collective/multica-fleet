@@ -9,6 +9,7 @@
 #   doctor            runtime-doctor
 # multica-fleet: FLEET_DOCKER_DEVICE (block device for Docker data, formatted on first use) and
 # FLEET_MACHINE_CLIS (comma list: only these CLIs are offered to the daemon), see fleet.sh.
+# OOM containment (guest RAM fit under Kata, one cgroup per task, oom_score_adj): see memory.sh.
 #   <command>         runs the command after the same setup (DIND_MODE default off)
 #
 # Started as root (rootful Docker, or rootless inside a user-namespaced pod) it prepares what needs
@@ -36,6 +37,8 @@ LIB=/usr/local/lib/multica-agent-runtime
 . "$LIB/env-profile.sh"
 # shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/fleet.sh
 . "$LIB/fleet.sh"
+# shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/memory.sh
+. "$LIB/memory.sh"
 
 cmd=${1:-daemon}
 case "$cmd" in
@@ -48,6 +51,8 @@ unset_placeholders
 # --- root phase --------------------------------------------------------------------------------
 if [ "$(id -u)" = 0 ]; then
   install -d -o 1000 -g 1000 -m 0700 "$XDG_RUNTIME_DIR"
+  # guest RAM fit, system/ + tasks/ cgroups, oom_score_adj (memory.sh); before anything is started
+  memory_root_phase
   # before the chown (a fresh filesystem root belongs to root) and before fleet_docker_disk
   # (DIND_DATA_ROOT=/data/docker is mounted on top of the data disk)
   fleet_data_disk

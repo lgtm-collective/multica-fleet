@@ -83,9 +83,13 @@ jobs:
             images/machine/rootfs/usr/local/lib/multica-agent-runtime/profile-bin/* \
             images/machine/rootfs/usr/local/lib/multica-agent-runtime/sandbox-bin/* \
             images/machine/tests/data-disk.sh \
+            images/machine/tests/memory.sh \
+            images/machine/rootfs/etc/profile.d/agent.sh \
             dev/build-jobs.sh
       # data/Docker disk formatting guard (fleet_disk_probe) on image files
       - run: LIB=images/machine/rootfs/usr/local/lib/multica-agent-runtime images/machine/tests/data-disk.sh
+      # OOM containment (memory.sh) on fake sysfs/cgroup trees
+      - run: LIB=images/machine/rootfs/usr/local/lib/multica-agent-runtime images/machine/tests/memory.sh
 
   # Pull request image builds: build-test only. Never logs in to GHCR, has no packages:write
   # permission, and never pushes an image.

@@ -412,6 +412,42 @@ Docker is enabled; profile overrides of those sizes are summed the same way).
   a machine deletion). For existing machines, back up/restore or recreate the machine under the new
   layout instead of expecting a migration.
 
+## Memory and OOM
+
+A Kata machine's pod cgroup on the node holds the whole VM: memory limit + the RuntimeClass
+`overhead.podFixed.memory`. The VM has Kata's `default_memory` (2 GiB by default) + the limit as RAM,
+and every page the guest touched once stays allocated on the node (QEMU shmem; Kata does not hand
+it back unless free page reporting is on). Without a fix the guest outgrows the pod cgroup and the
+node's OOM killer kills QEMU, which ends the machine and every task on it. Example (14 GiB machine,
+overhead 1280Mi): the pod cgroup allows 15.25 GiB while the guest has 16 GiB of RAM; `dmesg` on the
+node shows `oom_memcg=/kubepods.slice/…pod<uid>.slice … Killed process … (.qemu-system-x8) …
+shmem-rss:15064484kB`.
+
+The machine image therefore (`images/machine/rootfs/usr/local/lib/multica-agent-runtime/memory.sh`,
+root phase of the entrypoint, privileged machines):
+
+- **Guest RAM fit** (only with `FLEET_KATA_VM=1`, which the controller sets for runtime classes in
+  `FLEET_MACHINE_KATA_RUNTIME_CLASSES`): RAM blocks above the limit + `AGENT_GUEST_MEMORY_HEADROOM`
+  (default `768Mi`, `off` keeps all) are taken offline, so the guest runs out of memory before the
+  pod cgroup does and the guest's own OOM killer chooses. Keep the headroom at least 512 MiB below
+  `overhead.podFixed.memory` (room for QEMU, virtiofsd and the shim); with a larger overhead raise it
+  per profile (`env: {AGENT_GUEST_MEMORY_HEADROOM: 1536Mi}`).
+- **Task cgroups:** tini, the daemon, fleet-agent and rootful dockerd run in `system/`; agent CLIs
+  (one cgroup each, `memory.oom.group=1`, made by the `agent-env-profile` shim), web terminal shells
+  and Docker containers (rootful: `cgroup-parent /tasks/docker`; rootless: the whole dockerd) run below
+  `tasks/`, whose `memory.max` is the limit − `AGENT_SYSTEM_MEMORY_RESERVE` (default `512Mi`). There is
+  no budget per task: tasks share `tasks/`, and when it is full the kernel kills its largest process
+  together with the rest of that task; the daemon, fleet-agent and the other tasks keep running.
+- **oom_score_adj** −900 for everything the entrypoint starts; task shims and terminal shells reset
+  theirs to 0.
+
+`AGENT_MEMORY_CONTAINMENT=off` (profile env) turns all three off. Unprivileged machines (no Docker,
+no block data volume) cannot write cgroupfs or sysfs: only the oom_score_adj part applies, and only
+when the container has `CAP_SYS_RESOURCE`. Each step is logged at start (`memory: …` in
+`kubectl logs`). Node side, also worth setting: kubelet `systemReserved`/`kubeReserved` and
+`evictionHard: memory.available`, or Kata free page reporting (`reclaim_guest_freed_memory` in
+`configuration-qemu.toml`, Kata ≥ 3.x), which returns freed guest memory to the node.
+
 ## Kept volumes and quota
 
 With `Retain`, a deleted machine's PVCs (`home`/`data`/`docker`, or just `data` in the single-disk

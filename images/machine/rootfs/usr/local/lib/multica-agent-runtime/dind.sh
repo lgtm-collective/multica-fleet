@@ -106,6 +106,10 @@ dind_write_config() {
   if is_set DIND_STORAGE_DRIVER; then
     cfg=$(jq --arg d "$DIND_STORAGE_DRIVER" '. + {"storage-driver": $d}' <<<"$cfg")
   fi
+  # rootful containers below tasks/ (memory.sh): they share the task budget, not the daemon's reserve
+  if [ "$(id -u)" = 0 ] && [ -n "${AGENT_TASK_CGROUPS:-}" ]; then
+    cfg=$(jq '. + {"cgroup-parent": "/tasks/docker"}' <<<"$cfg")
+  fi
   if is_set DIND_DAEMON_JSON; then
     cfg=$(jq --argjson extra "$DIND_DAEMON_JSON" '. * $extra' <<<"$cfg")
   fi
@@ -133,8 +137,8 @@ dind_prepare() {
 
 dind_start_rootful() {
   # cgroup v2 nesting, as moby's hack/dind: move this container's processes into a child cgroup,
-  # then delegate all controllers to dockerd's containers
-  if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+  # then delegate all controllers to dockerd's containers (memory.sh already did this: system/ + tasks/)
+  if [ -z "${AGENT_TASK_CGROUPS:-}" ] && [ -f /sys/fs/cgroup/cgroup.controllers ]; then
     mkdir -p /sys/fs/cgroup/init
     xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || :
     sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers \
@@ -156,8 +160,12 @@ dind_start_rootful() {
 dind_start_rootless() {
   export DOCKERD_ROOTLESS_ROOTLESSKIT_NET=${DOCKERD_ROOTLESS_ROOTLESSKIT_NET:-slirp4netns}
   mkdir -p "$DIND_DATA_ROOT/rootless"
-  dockerd-rootless.sh --config-file "$DIND_CONFIG" --host "$DOCKER_HOST" \
-    --data-root "$DIND_DATA_ROOT/rootless" >>"$DIND_LOG" 2>&1 &
+  # rootless containers get no cgroups of their own: dockerd and all of them in tasks/docker (memory.sh)
+  (
+    memory_join docker
+    exec dockerd-rootless.sh --config-file "$DIND_CONFIG" --host "$DOCKER_HOST" \
+      --data-root "$DIND_DATA_ROOT/rootless"
+  ) >>"$DIND_LOG" 2>&1 &
   DIND_PID=$!
   log "Docker: starting rootless dockerd, network $DOCKERD_ROOTLESS_ROOTLESSKIT_NET (log $DIND_LOG)"
 }

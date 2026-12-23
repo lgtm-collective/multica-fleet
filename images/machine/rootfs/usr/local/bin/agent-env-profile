@@ -1,4 +1,20 @@
 #!/bin/sh
 # MULTICA_*_PATH target: applies env profiles and MCP servers (fleet-agent env-profile), then
 # execs ENV_PROFILE_NEXT_<CLI> (the cold-resume guard, the sandbox shim or the real CLI).
+#
+# First the task gets its own memory cgroup below AGENT_TASK_CGROUPS (memory.sh) with
+# memory.oom.group=1: when the tasks run out of memory the kernel kills the largest process together
+# with the rest of its task, not the daemon or a sibling task. Its oom_score_adj goes back from the
+# daemon's -900 to 0. Cgroups of finished tasks are empty and removed here (nobody waits for the CLI).
+if [ -n "${AGENT_TASK_CGROUPS:-}" ] && [ -w "$AGENT_TASK_CGROUPS/cgroup.procs" ]; then
+  t="$AGENT_TASK_CGROUPS/task-$$"
+  for d in "$AGENT_TASK_CGROUPS"/task-*; do
+    [ "$d" = "$t" ] || rmdir "$d" 2>/dev/null || :
+  done
+  if mkdir "$t" 2>/dev/null; then
+    echo 1 > "$t/memory.oom.group" 2>/dev/null || :
+    echo $$ > "$t/cgroup.procs" 2>/dev/null || rmdir "$t" 2>/dev/null || :
+  fi
+fi
+echo 0 > /proc/self/oom_score_adj 2>/dev/null || :
 exec /usr/local/bin/fleet-agent env-profile "$@"
