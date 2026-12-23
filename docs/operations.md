@@ -323,8 +323,10 @@ that limitation.
    that account may log a `forbidden` Secret error and retries. Check with
    `kubectl auth can-i get secrets -n kube-system --as system:serviceaccount:<ns>:<release>-controller`
    (`no`) and `kubectl get rolebinding -A -l app.kubernetes.io/managed-by=multica-fleet-controller`.
-   The admission policy `<release>-controller-rolebindings` needs Kubernetes ≥ 1.30; without it
-   the chart still works, only that guard is missing.
+   The admission policies `<release>-controller-rolebindings` and
+   `<release>-controller-statefulsets` need Kubernetes ≥ 1.30; without them the chart still works,
+   only those guards are missing. The StatefulSet policy limits the controller to creating, updating
+   and deleting StatefulSets only in `fleet-*` account namespaces (not the system namespace).
 
 Machines keep running through portal/controller upgrades; only the machine image change restarts
 them.

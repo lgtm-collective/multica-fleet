@@ -389,7 +389,10 @@ must admit the system namespace.
   that ClusterRole; the `ValidatingAdmissionPolicy` `<release>-controller-rolebindings` (rendered
   when the cluster serves `admissionregistration.k8s.io/v1`, Kubernetes ≥ 1.30) rejects any other
   RoleBinding from the controller (namespace not `fleet-*`, other role, other subject), so a
-  compromised controller cannot grant itself Secrets in `kube-system` or other namespaces. Account
+  compromised controller cannot grant itself Secrets in `kube-system` or other namespaces. The
+  `ValidatingAdmissionPolicy` `<release>-controller-statefulsets` (same Kubernetes requirement)
+  rejects any StatefulSet create/update/delete from the controller outside `fleet-*` account
+  namespaces (the system namespace is excluded too), so it cannot schedule pods elsewhere. Account
   namespace Secrets are not watched (that needs cluster-wide list/watch); their drift is corrected
   by the account's periodic requeue (10 min).
 - Machines: privileged only inside the Kata VM (`privileged_without_host_devices`), non-root agent

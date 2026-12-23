@@ -45,6 +45,7 @@ rules:
     resources: [persistentvolumeclaims]
     verbs: [get, list, watch, create, patch, update, delete]
   - apiGroups: [apps]
+    # accounts are StatefulSets in fleet-* namespaces; the admission policy below pins the namespace
     resources: [statefulsets]
     verbs: [get, list, watch, create, patch, update, delete]
   - apiGroups: [networking.k8s.io]
@@ -149,6 +150,38 @@ metadata:
   labels: {{- include "fleet.labels" . | nindent 4 }}
 spec:
   policyName: {{ .Release.Name }}-controller-rolebindings
+  validationActions: [Deny]
+---
+# The controller creates machine StatefulSets in fleet-<account> namespaces only. RBAC cannot scope
+# a ClusterRole's StatefulSet verbs by namespace; this policy rejects any StatefulSet write from
+# the controller outside account namespaces (including the system namespace).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-controller-statefulsets
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [statefulsets]
+  matchConditions:
+    - name: is-controller
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-controller"
+  validations:
+    - expression: request.namespace.startsWith("fleet-") && request.namespace != "{{ .Release.Namespace }}"
+      message: the controller may manage StatefulSets only in account namespaces (fleet-<account>)
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-controller-statefulsets
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-controller-statefulsets
   validationActions: [Deny]
 {{- end }}
 ---
