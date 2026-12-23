@@ -461,9 +461,15 @@ pub struct ProfileChoice {
 
 pub fn choice(p: &MachineProfile, cfg: &api::Config) -> ProfileChoice {
     let e = api::profile::effective(&p.spec, cfg);
+    let storage = match cfg.storage_layout {
+        api::config::StorageLayout::Single => {
+            format!("{} single disk", e.single_disk_size(p.spec.docker.enabled))
+        }
+        api::config::StorageLayout::Split => format!("{} data", e.data_size),
+    };
     let mut summary = format!(
-        "{} CPU · {} · {} data · {} parallel tasks",
-        e.cpu_limit, e.memory_limit, e.data_size, e.max_concurrent_tasks
+        "{} CPU · {} · {} · {} parallel tasks",
+        e.cpu_limit, e.memory_limit, storage, e.max_concurrent_tasks
     );
     if p.spec.docker.enabled {
         summary.push_str(" · Docker");

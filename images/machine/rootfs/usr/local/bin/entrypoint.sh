@@ -51,6 +51,7 @@ if [ "$(id -u)" = 0 ]; then
   # before the chown (a fresh filesystem root belongs to root) and before fleet_docker_disk
   # (DIND_DATA_ROOT=/data/docker is mounted on top of the data disk)
   fleet_data_disk
+  fleet_home_on_data
   for d in "$HOME" /data; do
     if [ -d "$d" ] && [ "$(stat -c %u "$d")" != 1000 ]; then
       chown 1000:1000 "$d"

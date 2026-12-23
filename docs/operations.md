@@ -33,6 +33,7 @@ operation:
 | `machine.maxMachinesPerUser` | machine (`count/statefulsets.apps`) quota per account and the portal's machine limit; `limits.cpu`/`limits.memory` are this × (`machine.maximums` + 1 CPU / 2 GiB pod overhead + `backup.quotaHeadroom` while backups are on) |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
+| `storage.layout` | `FLEET_STORAGE_LAYOUT` (`split` default, `single`): `split` gives each machine separate `home`, `data` and `docker` PVCs; `single` gives one `<machine>-data` PVC holding all three, sized as the sum of `storage.sizes.home` + `data` + `docker` (docker only while Docker is enabled). In Block data mode the single disk is `/dev/data-disk` formatted at `/data` with `/data/home` bind-mounted at `/home/agent`; Docker data is `/data/docker` on it. Installation-wide and fixed for new PVCs: changing it later does not migrate existing volumes (backup/restore or recreate machines). In `single` layout use `data` in `backup.volumes` to back up the whole machine disk |
 | `handoff.mode` | `FLEET_HANDOFF_MODE` (`rwx` default, `rwo`, `local`, `off`), installation-wide and fixed for the deployment — no per-account override in the admin UI and no mode switching; changing it later needs a fresh deployment and restore from backup. `rwx` = ReadWriteMany PVC `handoff`; `rwo` = ReadWriteOnce PVC `handoff-rwo` (`storage.handoffRwoStorageClassName` / `FLEET_HANDOFF_RWO_STORAGE_CLASS`, empty = `storage.storageClassName`), all machines of the account on one node — that node must fit them all (`maxMachines` × machine size); `local` = per-machine ledger in `/data/handoff`, handoff only within one machine; `off` = no handoff |
 | `storage.handoffStorageClassName`, `storage.sizes.handoff`, `handoff.retention`, `handoff.maxRuns`, `handoff.directMaxTokens`, `handoff.pvcLabels`, `handoff.pvcAnnotations` | per-account ReadWriteMany `handoff` PVC (mounted at `/mnt/fleet-handoff` in every machine), retention/pruning of handoff records and bundles, installation default for the Agents page direct-handoff threshold (`FLEET_HANDOFF_DIRECT_MAX_TOKENS`), optional PVC labels/annotations for backups; the storage class must support `ReadWriteMany` |
 | `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
@@ -375,9 +376,36 @@ from ~22 s to under a second.
 - **ZFS zvols**: set `primarycache=metadata` on the zvols (class parameter or parent dataset), so the
   same data is not cached twice, in the guest's page cache and in the host's ARC.
 
+## Single-disk layout
+
+`storage.layout: split` (default, `FLEET_STORAGE_LAYOUT`) keeps the historical per-machine PVCs:
+`<machine>-home`, `<machine>-data` and (with Docker) `<machine>-docker`. With
+`storage.layout: single` the controller creates one `<machine>-data` PVC instead, sized as
+`storage.sizes.home` + `storage.sizes.data` + `storage.sizes.docker` (the Docker share only while
+Docker is enabled; profile overrides of those sizes are summed the same way).
+
+- **Filesystem data mode**: the PVC is mounted at `/data`, and the same volume with `subPath: home`
+  at `/home/agent`. Docker data stays at `/data/docker` inside it; no Docker block device is
+  created.
+- **Block data mode**: the one PVC has `volumeMode: Block` (class `storage.dataStorageClassName`,
+  else `storage.storageClassName`) and is passed as `/dev/data-disk`; the image formats ext4 and
+  mounts it at `/data`, then bind-mounts `/data/home` at `/home/agent` (`FLEET_HOME_ON_DATA`).
+  Docker data is `/data/docker` on the same ext4; the Docker disk below is not used.
+- **Requirements**: the usual RWO storage class (supports expansion); no separate block-mode class
+  for Docker is needed. Block data mode still needs a block-capable class and a Kata runtime class.
+- **Backups/retention**: the single PVC is the machine's `data` volume (`<machine>-data`), so select
+  `data` in `backup.volumes` to back it up and kept-volume expiry works as usual. `home` and
+  `docker` volumes do not exist in this layout.
+- **Changing layout**: layout is installation-wide and applies to the PVCs the controller manages.
+  Switching an existing installation does not migrate or remove old `home`/`docker` PVCs (and with
+  `Retain` they stay as unreferenced volumes until deleted manually or by the retention sweep after
+  a machine deletion). For existing machines, back up/restore or recreate the machine under the new
+  layout instead of expecting a migration.
+
 ## Kept volumes and quota
 
-With `Retain`, a deleted machine's `home`/`data`/`docker` PVCs stay in its namespace and are deleted
+With `Retain`, a deleted machine's PVCs (`home`/`data`/`docker`, or just `data` in the single-disk
+layout) stay in its namespace and are deleted
 automatically once `retention.volumes` has passed since the deletion (the account reconcile sweeps
 them at least every 10 minutes). The portal's machines page lists kept volumes with their expiry and
 a "delete now" button. Kept volumes do **not** count against the account quota.

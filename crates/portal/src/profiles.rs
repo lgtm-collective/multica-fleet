@@ -75,13 +75,17 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
             "{} / {} CPU · {} / {} memory (request / limit)",
             e.cpu_request, e.cpu_limit, e.memory_request, e.memory_limit
         ),
-        storage: if s.docker.enabled {
-            format!(
+        storage: match cfg.storage_layout {
+            api::config::StorageLayout::Single => {
+                format!("single disk {}", e.single_disk_size(s.docker.enabled))
+            }
+            api::config::StorageLayout::Split if s.docker.enabled => format!(
                 "home {} · data {} · docker {}",
                 e.home_size, e.data_size, e.docker_size
-            )
-        } else {
-            format!("home {} · data {}", e.home_size, e.data_size)
+            ),
+            api::config::StorageLayout::Split => {
+                format!("home {} · data {}", e.home_size, e.data_size)
+            }
         },
         name: p.name_any(),
         description: s.description.clone(),
@@ -205,5 +209,12 @@ mod tests {
         assert!(r.valid.is_ok());
         let bad = row(&profile("image: img:1\nruntimeClassName: runc"), &cfg());
         assert!(bad.valid.unwrap_err().contains("Kata"));
+        let single = api::Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_STORAGE_LAYOUT", "single"),
+        ])
+        .unwrap();
+        let r = row(&profile("image: img:1"), &single);
+        assert_eq!(r.storage, "single disk 155Gi");
     }
 }

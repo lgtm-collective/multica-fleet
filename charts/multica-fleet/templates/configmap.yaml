@@ -2,6 +2,7 @@
        Account CRs, key Secrets, OIDC client secrets and shared profiles. */}}
 {{- if not .Values.multica.serverUrl }}{{ fail "multica.serverUrl is required" }}{{ end }}
 {{- if not (has .Values.storage.dataVolumeMode (list "Filesystem" "Block")) }}{{ fail "storage.dataVolumeMode must be Filesystem or Block" }}{{ end }}
+{{- if not (has .Values.storage.layout (list "split" "single")) }}{{ fail "storage.layout must be split or single" }}{{ end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -41,6 +42,7 @@ data:
     "FLEET_MACHINE_DRAIN_TIMEOUT" $v.machine.drainTimeout
     "FLEET_MACHINE_MAX_PARALLEL_UPDATES" $v.machine.maxParallelUpdates
     "FLEET_STORAGE_CLASS" $v.storage.storageClassName
+    "FLEET_STORAGE_LAYOUT" $v.storage.layout
     "FLEET_DOCKER_STORAGE_CLASS" $v.storage.dockerStorageClassName
     "FLEET_DATA_VOLUME_MODE" $v.storage.dataVolumeMode
     "FLEET_DATA_STORAGE_CLASS" $v.storage.dataStorageClassName

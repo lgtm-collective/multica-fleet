@@ -87,7 +87,13 @@ Per machine: `home` → `/home/agent`, `data` → `/data`, and a block device `d
 Docker. With `FLEET_DATA_VOLUME_MODE=Block` (or a profile's `storage.dataVolumeMode`) `data` is a
 block device `/dev/data-disk` too, formatted and mounted at `/data` inside the Kata VM instead of
 going through virtio-fs (operations.md, "Data volume in block mode"); an existing data PVC keeps its
-immutable mode. The PVCs are controller-owned (not `volumeClaimTemplates`) so their size can grow later;
+immutable mode. With `FLEET_STORAGE_LAYOUT=single` there is one `<machine>-data` PVC holding home,
+data and Docker data (size = home + data + docker, the Docker share only while Docker is enabled):
+Filesystem mode mounts it at `/data` and `home` at `/home/agent` (subPath), Block mode passes the
+same device as `/dev/data-disk` and the image bind-mounts its `home` directory at `/home/agent`
+(`FLEET_HOME_ON_DATA`); Docker data is `/data/docker` on that disk and no `<machine>-docker` PVC or
+`FLEET_DOCKER_DEVICE` is used. The default `split` layout keeps the three PVCs. Layout is
+installation-wide and changing it does not migrate existing PVCs. The PVCs are controller-owned (not `volumeClaimTemplates`) so their size can grow later;
 the pod references them by name. Per account, the controller also creates the shared `handoff`
 PVC (ReadWriteMany `handoff`, or ReadWriteOnce `handoff-rwo` with all machines on one node, or none
 — see the handoff modes below; mounted at `/mnt/fleet-handoff` in all machines of `fleet-<account>`) for session

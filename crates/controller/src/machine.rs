@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use api::config::{ReclaimPolicy, go_duration};
+use api::config::{ReclaimPolicy, StorageLayout, go_duration};
 use api::machine::DataVolumeMode;
 use api::profile::{EgressPeer, EgressPort, EgressPreset};
 use api::{
@@ -44,6 +44,9 @@ pub fn device_name(account: &str, machine: &str) -> String {
 pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
 /// Device path of the data volume in `Block` mode; the image mounts it at `/data`.
 pub const DATA_DEVICE: &str = "/dev/data-disk";
+/// Directory on the data disk bind-mounted at `/home/agent` by the image in the single-disk
+/// layout with `Block` data mode (`FLEET_HOME_ON_DATA`).
+pub const HOME_ON_DATA_DIR: &str = "/data/home";
 /// Annotation on the pod template with the hash of all inputs (detects pending changes).
 pub const HASH_ANNOTATION: &str = "fleet.multica-community.github.io/applied-hash";
 /// Pod template annotation carrying `Machine.spec.restartRequest`: a new value changes the
@@ -253,6 +256,7 @@ pub fn desired_keeping(
         eff.data_volume_mode = mode;
     }
     let data_block = eff.data_volume_mode == DataVolumeMode::Block;
+    let single_disk = cfg.storage_layout == StorageLayout::Single;
     let handoff = cfg.handoff_mode;
 
     let labels = BTreeMap::from([
@@ -347,11 +351,15 @@ pub fn desired_keeping(
         // read by the machine image's entrypoint (P2): only these CLIs are offered to the daemon
         envs.push(env("FLEET_MACHINE_CLIS", eff.clis.join(",")));
     }
-    if profile.docker.enabled {
+    // In the single-disk layout Docker lives under /data/docker on that disk; no separate device.
+    if !single_disk && profile.docker.enabled {
         envs.push(env("FLEET_DOCKER_DEVICE", DOCKER_DEVICE));
     }
     if data_block {
         envs.push(env("FLEET_DATA_DEVICE", DATA_DEVICE));
+        if single_disk {
+            envs.push(env("FLEET_HOME_ON_DATA", HOME_ON_DATA_DIR));
+        }
     }
     for (k, v) in &profile.env {
         if !envs.iter().any(|e| &e.name == k) {
@@ -388,9 +396,25 @@ pub fn desired_keeping(
         mount_path: p.into(),
         ..Default::default()
     };
-    let mut mounts = vec![mount("home", "/home/agent")];
-    if !data_block {
-        mounts.push(mount("data", "/data"));
+    let mut mounts = Vec::new();
+    if single_disk {
+        if !data_block {
+            // One filesystem PVC mounted at /data; home is its `home` subdirectory.
+            mounts.push(mount("data", "/data"));
+            mounts.push(VolumeMount {
+                name: "data".into(),
+                mount_path: "/home/agent".into(),
+                sub_path: Some("home".into()),
+                ..Default::default()
+            });
+        }
+        // Block mode: the image mounts the device at /data and bind-mounts /data/home at
+        // /home/agent (FLEET_HOME_ON_DATA).
+    } else {
+        mounts.push(mount("home", "/home/agent"));
+        if !data_block {
+            mounts.push(mount("data", "/data"));
+        }
     }
     mounts.extend([
         mount("shm", "/dev/shm"),
@@ -504,39 +528,64 @@ pub fn desired_keeping(
         }),
         ..Default::default()
     };
-    let mut claims = vec![
-        pvc("home", &eff.home_size, &cfg.storage_class, false),
-        pvc("data", &eff.data_size, &data_storage_class(cfg), data_block),
-    ];
+    let mut claims = vec![];
     let mut devices = vec![];
-    if data_block {
-        devices.push(VolumeDevice {
-            name: "data".into(),
-            device_path: DATA_DEVICE.into(),
-        });
-    }
-    if profile.docker.enabled {
+    if single_disk {
         claims.push(pvc(
-            "docker",
-            &eff.docker_size,
-            &cfg.docker_storage_class,
-            true,
+            "data",
+            &eff.single_disk_size(profile.docker.enabled),
+            &data_storage_class(cfg),
+            data_block,
         ));
-        devices.push(VolumeDevice {
-            name: "docker".into(),
-            device_path: DOCKER_DEVICE.into(),
-        });
-    }
-    for (vol, c) in ["home", "data", "docker"].into_iter().zip(&claims) {
-        let claim = c.metadata.name.clone().unwrap_or_default();
+        if data_block {
+            devices.push(VolumeDevice {
+                name: "data".into(),
+                device_path: DATA_DEVICE.into(),
+            });
+        }
+        let claim = claims[0].metadata.name.clone().unwrap_or_default();
         volumes.push(Volume {
-            name: vol.into(),
+            name: "data".into(),
             persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
                 claim_name: claim,
                 read_only: None,
             }),
             ..Default::default()
         });
+    } else {
+        claims.extend([
+            pvc("home", &eff.home_size, &cfg.storage_class, false),
+            pvc("data", &eff.data_size, &data_storage_class(cfg), data_block),
+        ]);
+        if data_block {
+            devices.push(VolumeDevice {
+                name: "data".into(),
+                device_path: DATA_DEVICE.into(),
+            });
+        }
+        if profile.docker.enabled {
+            claims.push(pvc(
+                "docker",
+                &eff.docker_size,
+                &cfg.docker_storage_class,
+                true,
+            ));
+            devices.push(VolumeDevice {
+                name: "docker".into(),
+                device_path: DOCKER_DEVICE.into(),
+            });
+        }
+        for (vol, c) in ["home", "data", "docker"].into_iter().zip(&claims) {
+            let claim = c.metadata.name.clone().unwrap_or_default();
+            volumes.push(Volume {
+                name: vol.into(),
+                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                    claim_name: claim,
+                    read_only: None,
+                }),
+                ..Default::default()
+            });
+        }
     }
     // Account-wide handoff store (created by the Account reconcile) in modes `rwx` / `rwo`.
     if let Some(claim) = handoff.pvc() {
@@ -974,6 +1023,110 @@ spec:
             o.statefulset.metadata.owner_references.as_ref().unwrap()[0].kind,
             "Machine"
         );
+    }
+
+    fn single_cfg(extra: &[(&str, &str)]) -> Config {
+        let mut vars = vec![
+            ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
+            ("FLEET_MACHINE_IMAGE", "img:1"),
+            ("FLEET_STORAGE_LAYOUT", "single"),
+        ];
+        vars.extend_from_slice(extra);
+        Config::from_vars(vars).unwrap()
+    }
+
+    fn single_size(o: &MachineObjects) -> String {
+        o.pvcs[0]
+            .spec
+            .as_ref()
+            .unwrap()
+            .resources
+            .as_ref()
+            .unwrap()
+            .requests
+            .as_ref()
+            .unwrap()["storage"]
+            .0
+            .clone()
+    }
+
+    #[test]
+    fn single_disk_layout_uses_one_pvc() {
+        let p = profile("image: img:1");
+        let a = account("{}");
+        let c = single_cfg(&[]);
+        let o = desired(&machine(""), &p, &a, &c);
+        assert_eq!(o.pvcs.len(), 1);
+        let claim = &o.pvcs[0];
+        assert_eq!(claim.metadata.name.as_deref(), Some("web-data"));
+        let spec = claim.spec.as_ref().unwrap();
+        assert_eq!(spec.volume_mode, None);
+        assert_eq!(single_size(&o), "155Gi");
+        let vols = o
+            .statefulset
+            .spec
+            .as_ref()
+            .unwrap()
+            .template
+            .spec
+            .as_ref()
+            .unwrap()
+            .volumes
+            .as_ref()
+            .unwrap();
+        assert!(vols.iter().any(|v| v.name == "data"
+            && v.persistent_volume_claim.as_ref().unwrap().claim_name == "web-data"));
+        assert!(!vols.iter().any(|v| v.name == "home" || v.name == "docker"));
+        assert!(
+            mounts(&o)
+                .iter()
+                .any(|m| m.name == "data" && m.mount_path == "/data" && m.sub_path.is_none())
+        );
+        let home = mounts(&o)
+            .iter()
+            .find(|m| m.mount_path == "/home/agent")
+            .unwrap();
+        assert_eq!(
+            (home.name.as_str(), home.sub_path.as_deref()),
+            ("data", Some("home"))
+        );
+        assert_eq!(env_of(&o, "FLEET_DOCKER_DEVICE"), None);
+        assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), None);
+        assert_eq!(env_of(&o, "FLEET_HOME_ON_DATA"), None);
+        assert!(container(&o).volume_devices.is_none());
+        assert_eq!(
+            container(&o).security_context.as_ref().unwrap().privileged,
+            Some(true)
+        );
+
+        // Without Docker the disk is just home + data; profile sizes are summed.
+        let no_docker = profile("image: img:1\ndocker: {enabled: false}");
+        assert_eq!(
+            single_size(&desired(&machine(""), &no_docker, &a, &c)),
+            "105Gi"
+        );
+        let big = profile("image: img:1\nstorage: {home: 10Gi, data: 200Gi, docker: 20Gi}");
+        assert_eq!(single_size(&desired(&machine(""), &big, &a, &c)), "230Gi");
+
+        // Block mode: the one data PVC is a block device; the image bind-mounts /data/home.
+        let bc = single_cfg(&[
+            ("FLEET_DATA_VOLUME_MODE", "Block"),
+            ("FLEET_DATA_STORAGE_CLASS", "zvol"),
+        ]);
+        let o = desired(&machine(""), &p, &a, &bc);
+        assert_eq!(o.pvcs.len(), 1);
+        let spec = o.pvcs[0].spec.as_ref().unwrap();
+        assert_eq!(spec.volume_mode.as_deref(), Some("Block"));
+        assert_eq!(spec.storage_class_name.as_deref(), Some("zvol"));
+        assert_eq!(device_paths(&o), [("data".into(), DATA_DEVICE.into())]);
+        assert!(
+            !mounts(&o)
+                .iter()
+                .any(|m| m.name == "data" || m.mount_path == "/home/agent")
+        );
+        assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), Some(DATA_DEVICE));
+        assert_eq!(env_of(&o, "FLEET_HOME_ON_DATA"), Some(HOME_ON_DATA_DIR));
+        assert_eq!(env_of(&o, "FLEET_DOCKER_DEVICE"), None);
     }
 
     fn block_cfg() -> Config {

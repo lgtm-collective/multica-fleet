@@ -17,6 +17,30 @@ pub enum ReclaimPolicy {
     Delete,
 }
 
+/// Machine storage layout (`FLEET_STORAGE_LAYOUT`): `split` (default) gives a machine separate
+/// `home`, `data` and `docker` PVCs; `single` puts home, data and Docker data on one PVC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StorageLayout {
+    #[default]
+    Split,
+    Single,
+}
+
+impl StorageLayout {
+    pub const ALL: [StorageLayout; 2] = [Self::Split, Self::Single];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Split => "split",
+            Self::Single => "single",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.as_str() == s)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Application name shown to users in the portal (page titles, brand, messages). Display
@@ -89,6 +113,9 @@ pub struct Config {
     pub storage_home_size: String,
     pub storage_data_size: String,
     pub storage_docker_size: String,
+    /// `FLEET_STORAGE_LAYOUT` (`split` | `single`): separate `home`/`data`/`docker` PVCs, or one
+    /// `<machine>-data` PVC holding all three (size = the sum of the three sizes; see README).
+    pub storage_layout: StorageLayout,
     pub storage_reclaim_policy: ReclaimPolicy,
     // Terminal and logins
     pub shell_users: bool,
@@ -310,6 +337,14 @@ impl Config {
             storage_home_size: r.string("FLEET_STORAGE_HOME_SIZE", "5Gi"),
             storage_data_size: r.string("FLEET_STORAGE_DATA_SIZE", "100Gi"),
             storage_docker_size: r.string("FLEET_STORAGE_DOCKER_SIZE", "50Gi"),
+            storage_layout: {
+                let v = r.string("FLEET_STORAGE_LAYOUT", "split");
+                StorageLayout::parse(&v).ok_or(ConfigError::Invalid {
+                    var: "FLEET_STORAGE_LAYOUT",
+                    value: v,
+                    expected: "split or single",
+                })?
+            },
             storage_reclaim_policy: match r
                 .string("FLEET_STORAGE_RECLAIM_POLICY", "Retain")
                 .as_str()
@@ -645,6 +680,26 @@ pub fn parse_quantity(q: &str) -> Option<f64> {
     (v > 0.0).then_some(v * mult)
 }
 
+/// Sums Kubernetes quantities (e.g. the three machine volume sizes of the single-disk layout) and
+/// formats the total, preferring an exact binary suffix (`155Gi`, `105Gi`).
+pub fn sum_quantities<'a>(quantities: impl IntoIterator<Item = &'a str>) -> String {
+    let total: f64 = quantities.into_iter().filter_map(parse_quantity).sum();
+    if total <= 0.0 {
+        return "0".into();
+    }
+    for (suffix, unit) in [
+        ("Ti", 1024f64.powi(4)),
+        ("Gi", 1024f64.powi(3)),
+        ("Mi", 1024f64.powi(2)),
+        ("Ki", 1024f64),
+    ] {
+        if total >= unit && (total / unit).fract().abs() < 1e-9 {
+            return format!("{}{suffix}", (total / unit).round() as u64);
+        }
+    }
+    format!("{}", total.round() as u64)
+}
+
 /// Parses `0`, `30s`, `10m`, `6h`, `14d`, `1w` and combinations like `1h30m`.
 pub fn parse_duration(s: &str) -> Option<Duration> {
     let s = s.trim();
@@ -770,6 +825,7 @@ mod tests {
         assert_eq!(c.machine_update_wait, Duration::from_secs(6 * 3600));
         assert_eq!(c.machine_drain_timeout, Duration::from_secs(2 * 3600));
         assert_eq!(c.storage_data_size, "100Gi");
+        assert_eq!(c.storage_layout, StorageLayout::Split);
         assert_eq!(
             (
                 c.max_machine_cpu_limit.as_str(),
@@ -796,6 +852,32 @@ mod tests {
         assert!(c.handoff_storage_class.is_none());
         assert_eq!(c.controller_listen, "0.0.0.0:8081");
         assert!(!c.backup.enabled());
+    }
+
+    #[test]
+    fn storage_layout_and_quantity_sums() {
+        assert_eq!(
+            cfg(&[("FLEET_STORAGE_LAYOUT", "single")])
+                .unwrap()
+                .storage_layout,
+            StorageLayout::Single
+        );
+        assert_eq!(
+            cfg(&[("FLEET_STORAGE_LAYOUT", "split")])
+                .unwrap()
+                .storage_layout,
+            StorageLayout::Split
+        );
+        assert!(matches!(
+            cfg(&[("FLEET_STORAGE_LAYOUT", "raid5")]),
+            Err(ConfigError::Invalid {
+                var: "FLEET_STORAGE_LAYOUT",
+                ..
+            })
+        ));
+        assert_eq!(sum_quantities(["5Gi", "100Gi", "50Gi"]), "155Gi");
+        assert_eq!(sum_quantities(["5Gi", "100Gi"]), "105Gi");
+        assert_eq!(sum_quantities(["512Mi", "1536Mi"]), "2Gi");
     }
 
     #[test]

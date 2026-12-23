@@ -93,7 +93,13 @@ Isolation and storage:
   `FLEET_DOCKER_DEVICE` is set. Opt-in `storage.dataVolumeMode: Block` does the same for the data
   volume (`/dev/data-disk`, ext4 mounted at `/data` inside the Kata VM): a filesystem PVC reaches a
   Kata guest through virtio-fs, which makes file operations of builds and tests ~70–100× slower
-  (see docs/operations.md, "Data volume in block mode"). Per account, a shared ReadWriteMany `handoff` PVC is mounted at
+  (see docs/operations.md, "Data volume in block mode"). Opt-in `storage.layout: single` puts
+  everything on one `<machine>-data` PVC whose size is the sum of the configured home, data and
+  docker sizes (Docker share only while Docker is enabled): `/data` and `/home/agent` (subPath
+  `home`) in Filesystem mode, or one block device formatted at `/data` with `/data/home`
+  bind-mounted at `/home/agent` in Block mode; Docker data lives in `/data/docker` on that disk.
+  The default layout `split` keeps the three separate PVCs. Layout is installation-wide; changing it
+  does not migrate existing PVCs. Per account, a shared ReadWriteMany `handoff` PVC is mounted at
   `/mnt/fleet-handoff` in all machines of `fleet-<account>` for session handoff bundles,
   transcripts, repo snapshots and the run ledger (invisible inside the task sandbox).
 - Updates drain through fleet-agent (`POST /shutdown` on the daemon) and are applied only when no task
@@ -118,7 +124,9 @@ Isolation and storage:
   default). Defaults: cluster default / none — set `storage.storageClassName`,
   `storage.dockerStorageClassName` and `storage.handoffStorageClassName`. With
   `storage.dataVolumeMode: Block` the data volume needs a block-mode class too
-  (`storage.dataStorageClassName`).
+  (`storage.dataStorageClassName`). With `storage.layout: single` the one machine disk needs only
+  that RWO class (and the block-mode class when `dataVolumeMode: Block`); no separate Docker block
+  class is used.
 - ~1 CPU / 4 GiB per idle machine (requests) plus up to 8 CPU / 16 GiB (limits) by default; 155 GiB of
   volumes per machine (5 + 100 + 50 GiB, configurable).
 - An ingress controller only if you enable `portal.ingress`.
@@ -214,6 +222,7 @@ kubectl create namespace <namespace>   # e.g. fleet-system
    machine:
      maximums: {cpuLimit: "16", memoryLimit: 64Gi, dataSize: 1Ti}  # caps users may pick
    storage:
+     # layout: single                       # optional: one disk for home+data+docker (default split)
      storageClassName: <rwo class>
      dockerStorageClassName: <block-mode class>
      # dataVolumeMode: Block                 # optional: /data as a block device (fast under Kata)

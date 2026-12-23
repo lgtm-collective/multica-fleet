@@ -8,6 +8,8 @@
 # file operation). Format it as ext4 on first use, grow it after a volume expansion and mount it at
 # /data inside the VM. Root phase, before the chown of /data and before fleet_docker_disk (Docker
 # data defaults to /data/docker). Never fatal: without the device /data stays the image directory.
+# Single-disk layout in Block mode (FLEET_HOME_ON_DATA): the same ext4 also holds /home/agent; its
+# `home` directory is bind-mounted there after /data is mounted. Root phase only.
 fleet_data_disk() {
   local dev=${FLEET_DATA_DEVICE:-}
   [ -n "$dev" ] || return 0
@@ -32,6 +34,18 @@ fleet_data_disk() {
     return 0
   fi
   log "/data on $dev ($(df -h --output=size /data | tail -1 | tr -d ' '))"
+}
+
+fleet_home_on_data() {
+  local dir=${FLEET_HOME_ON_DATA:-}
+  [ -n "$dir" ] || return 0
+  mkdir -p "$dir" /home/agent
+  if mountpoint -q /home/agent; then return 0; fi
+  if ! mount --bind "$dir" /home/agent; then
+    warn "bind-mounting $dir at /home/agent failed: home is not persistent"
+    return 0
+  fi
+  log "home on $dir ($(df -h --output=size /home/agent | tail -1 | tr -d ' '))"
 }
 
 fleet_docker_disk() {

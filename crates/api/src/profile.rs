@@ -524,6 +524,19 @@ pub struct Effective {
     pub data_volume_mode: crate::machine::DataVolumeMode,
 }
 
+impl Effective {
+    /// Size of the one PVC in `FLEET_STORAGE_LAYOUT=single`: the home, data and (while Docker is
+    /// enabled) docker sizes added up, so existing profile and installation size settings keep
+    /// describing the same total capacity.
+    pub fn single_disk_size(&self, docker: bool) -> String {
+        let mut parts = vec![self.home_size.as_str(), self.data_size.as_str()];
+        if docker {
+            parts.push(self.docker_size.as_str());
+        }
+        crate::config::sum_quantities(parts)
+    }
+}
+
 pub fn effective(profile: &MachineProfileSpec, cfg: &crate::Config) -> Effective {
     let r = profile.resources.clone().unwrap_or_default();
     let s = profile.storage.clone().unwrap_or_default();
