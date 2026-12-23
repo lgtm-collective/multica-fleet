@@ -593,6 +593,14 @@
     });
   }
   document.addEventListener('change', function (e) {
+    if (e.target.matches && e.target.matches('select[data-auto-submit]')) {
+      var form = e.target.form;
+      if (form) {
+        if (typeof form.requestSubmit === 'function') form.requestSubmit();
+        else form.submit();
+      }
+      return;
+    }
     if (e.target.matches && e.target.matches('select[data-harness-select]')) showCredential(e.target);
     if (e.target.matches && e.target.matches('input[type=radio][name^=method_]')) {
       showCredOption(e.target.closest('[data-cred-for]'));

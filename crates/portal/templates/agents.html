@@ -109,8 +109,7 @@
   <div class="actions">
     {% if workspaces.len() > 1 %}
     <form method="get" action="/agents" class="actions">
-      <select name="ws" aria-label="Workspace">{% for (id, name) in workspaces %}<option value="{{ id }}"{% if *id == ws %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
-      <button class="secondary" type="submit">Switch</button>
+      <select name="ws" aria-label="Workspace" data-auto-submit>{% for (id, name) in workspaces %}<option value="{{ id }}"{% if *id == ws %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
     </form>
     {% endif %}
     {% if !runtimes.is_empty() %}<button type="button" data-open-dialog="agent-new">+ New agent</button>{% endif %}

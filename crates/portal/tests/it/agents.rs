@@ -637,6 +637,66 @@ async fn agent_detail_shows_effective_configuration() {
 /// The working agent's context window from its machine's fleet-agent: an inline meter in the
 /// list and a `context` event in the agent Activity tab (HOME-56).
 #[tokio::test]
+async fn agents_workspace_dropdown_switches_on_change() {
+    let k = kube().await;
+    let m = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/workspaces"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "ws-1", "name": "Alpha", "slug": "alpha"},
+            {"id": "ws-2", "name": "Beta", "slug": "beta"}
+        ])))
+        .mount(&m)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/runtimes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&m)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/agents"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&m)
+        .await;
+    let s = Session::new(
+        "kanidm",
+        "sub-1",
+        "alice@example.org",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    let page = Request::get("/agents")
+        .header(header::COOKIE, cookie(&s))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), page).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(r#"<select name="ws" aria-label="Workspace" data-auto-submit>"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<option value="ws-2">Beta</option>"#),
+        "{body}"
+    );
+    assert!(
+        !body.contains(">Switch<"),
+        "the workspace switches on change: {body}"
+    );
+    let page = Request::get("/agents?ws=ws-2")
+        .header(header::COOKIE, cookie(&s))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), page).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(r#"<option value="ws-2" selected>Beta</option>"#),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn agents_show_the_context_window_of_running_tasks() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};

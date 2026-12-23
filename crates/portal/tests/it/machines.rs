@@ -662,6 +662,13 @@ async fn subscriptions() {
         body.contains(r#"<select name="machine_pi_login-file" data-login-machine="pi">"#),
         "{body}"
     );
+    // Claude Code's token credential has the login terminal for `claude setup-token` too
+    assert!(
+        body.contains(r#"<select name="machine_claude_token" data-login-machine="claude">"#),
+        "{body}"
+    );
+    assert!(body.contains(r#"data-login-link="claude""#), "{body}");
+    assert!(!body.contains(r#"name="from_claude_token""#), "{body}");
     assert!(!body.contains("pick a machine"), "{body}");
     assert!(!body.contains("data-kv"), "{body}");
     // first options: Pi login file (no Claude token option), Codex API key

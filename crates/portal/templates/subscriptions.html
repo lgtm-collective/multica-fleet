@@ -33,6 +33,17 @@
     <label>{% if machines.is_empty() %}{{ c.field }}{% else %}…or paste the file{% endif %}{% if editing %} <small>leave empty to keep the current login{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
       <textarea name="cred_{{ h.id }}_{{ c.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
     {% else %}
+    {% if let Some(l) = c.login %}
+    {% if !all_machines.is_empty() %}
+    <label>Machine <small class="hint">the login terminal runs there</small>
+      <select name="machine_{{ h.id }}_{{ c.id }}" data-login-machine="{{ l }}">{% for (name, display) in all_machines %}<option value="{{ name }}"{% if s.machine_is(name) %} selected{% endif %}>{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+    <div class="login-terminal">
+      <a class="button secondary" data-login-link="{{ l }}" href="/subscriptions/login?machine={% for (name, _) in all_machines %}{% if loop.first %}{{ name }}{% endif %}{% endfor %}&login={{ l }}" target="_blank" rel="noopener">Open login terminal ↗</a>
+      <span class="hint">Generates the token; use “Copy token &amp; go back” to fill this form.</span>
+    </div>
+    {% else %}<p class="hint">Create a <a href="/">machine</a> first: the login terminal runs on one.</p>
+    {% endif %}
+    {% endif %}
     <label>{{ c.field }}{% if editing %} <small>leave empty to keep the current one{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
       <input type="password" name="cred_{{ h.id }}_{{ c.id }}" autocomplete="off" spellcheck="false" maxlength="1024"></label>
     {% endif %}
