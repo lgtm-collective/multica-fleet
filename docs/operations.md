@@ -316,6 +316,15 @@ that limitation.
    (`kubectl apply -f charts/multica-fleet/crds/crds.yaml`). The Rust test
    `chart_crds_up_to_date` keeps that file generated from the types.
 
+4. Controller Secret access (namespaced since HOME-101): the chart no longer grants the controller
+   Secrets cluster-wide. After the upgrade the controller binds itself in each `fleet-<account>`
+   namespace on that account's next reconcile (right after start); until then a Machine reconcile of
+   that account may log a `forbidden` Secret error and retries. Check with
+   `kubectl auth can-i get secrets -n kube-system --as system:serviceaccount:<ns>:<release>-controller`
+   (`no`) and `kubectl get rolebinding -A -l app.kubernetes.io/managed-by=multica-fleet-controller`.
+   The admission policy `<release>-controller-rolebindings` needs Kubernetes ≥ 1.30; without it
+   the chart still works, only that guard is missing.
+
 Machines keep running through portal/controller upgrades; only the machine image change restarts
 them.
 

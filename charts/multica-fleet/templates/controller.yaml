@@ -24,9 +24,20 @@ rules:
   - apiGroups: [fleet.multica-community.github.io]
     resources: [accounts/status, machines/status, machineprofiles/status, accounts/finalizers, machines/finalizers]
     verbs: [get, patch, update]
+  # No Secrets here: Secret access is namespaced (the Role below for the system namespace, the
+  # <release>-controller-secrets ClusterRole bound per account namespace by the controller).
   - apiGroups: [""]
-    resources: [namespaces, secrets, serviceaccounts, services, resourcequotas, configmaps]
+    resources: [namespaces, serviceaccounts, services, resourcequotas, configmaps]
     verbs: [get, list, watch, create, patch, update, delete]
+  # the controller binds <release>-controller-secrets to itself in each fleet-<account> namespace;
+  # `bind` is limited to that one ClusterRole, the admission policy below pins namespace and subject
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [get, create, patch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind]
+    resourceNames: [{{ .Release.Name }}-controller-secrets]
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, patch, delete]
@@ -66,6 +77,80 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-controller
     namespace: {{ .Release.Namespace }}
+---
+# Secrets in the system namespace: key/profile Secrets the portal writes, shared provider keys,
+# skill set auth, backup source. The only Secret access the controller has outside account namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, patch, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-controller
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ .Release.Name }}-controller}
+subjects:
+  - {kind: ServiceAccount, name: {{ .Release.Name }}-controller, namespace: {{ .Release.Namespace }}}
+---
+# Secrets in an account namespace (key copy, profile copies, fleet-agent tokens, restic Secrets).
+# Not bound cluster-wide: the controller creates a RoleBinding to it in every fleet-<account>
+# namespace it provisions (FLEET_CONTROLLER_SECRETS_CLUSTERROLE).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-controller-secrets
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, patch, update, delete]
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
+---
+# The controller may create RoleBindings in any namespace (RBAC cannot scope that by namespace);
+# this policy limits its RoleBindings to account namespaces, the secrets ClusterRole and itself,
+# so a compromised controller cannot grant itself Secrets in kube-system or other namespaces.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-controller-rolebindings
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: is-controller
+      expression: request.userInfo.username == "system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-controller"
+  validations:
+    - expression: request.namespace.startsWith("fleet-") && request.namespace != "{{ .Release.Namespace }}"
+      message: the controller may create RoleBindings only in account namespaces (fleet-<account>)
+    - expression: object.roleRef.kind == "ClusterRole" && object.roleRef.name == "{{ .Release.Name }}-controller-secrets"
+      message: the controller may only bind {{ .Release.Name }}-controller-secrets
+    - expression: >-
+        size(object.subjects) == 1 && object.subjects.all(s, s.kind == "ServiceAccount"
+        && s.name == "{{ .Release.Name }}-controller" && s.namespace == "{{ .Release.Namespace }}")
+      message: the controller may only bind its own ServiceAccount
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-controller-rolebindings
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-controller-rolebindings
+  validationActions: [Deny]
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

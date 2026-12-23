@@ -375,6 +375,17 @@ must admit the system namespace.
 - Portal permissions: it may write `Account`/`Machine` cluster-wide (the CRD API), Secrets only in
   `fleet-system`, PVCs only to delete kept volumes, and read `MachineProfile`/`Node`s. It never
   execs into pods: the terminal goes through `fleet-agent` with a per-machine derived token.
+- Controller permissions: no Secret access cluster-wide. Secrets only in the system namespace
+  (`Role` `<release>-controller`) and in the account namespaces it provisions: the account reconcile
+  first applies the RoleBinding `multica-fleet-controller-secrets` in `fleet-<account>`, binding its
+  own ServiceAccount to the ClusterRole `<release>-controller-secrets`
+  (`FLEET_CONTROLLER_SECRETS_CLUSTERROLE`, `FLEET_CONTROLLER_SERVICE_ACCOUNT`). It may `bind` only
+  that ClusterRole; the `ValidatingAdmissionPolicy` `<release>-controller-rolebindings` (rendered
+  when the cluster serves `admissionregistration.k8s.io/v1`, Kubernetes ≥ 1.30) rejects any other
+  RoleBinding from the controller (namespace not `fleet-*`, other role, other subject), so a
+  compromised controller cannot grant itself Secrets in `kube-system` or other namespaces. Account
+  namespace Secrets are not watched (that needs cluster-wide list/watch); their drift is corrected
+  by the account's periodic requeue (10 min).
 - Machines: privileged only inside the Kata VM (`privileged_without_host_devices`), non-root agent
   user, no service-account token mounted, one token Secret per machine.
 - `fleet-agent` routes require the machine token (constant-time comparison) and are reachable only

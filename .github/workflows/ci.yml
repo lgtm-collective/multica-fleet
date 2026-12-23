@@ -58,6 +58,12 @@ jobs:
             --set 'backup.volumes={home}' \
             --set-string 'backup.pvcAnnotations.k8up\.io/backup=true' \
             --set 'backup.rbacRules[0].apiGroups={volsync.backube}' > /dev/null
+      # controller Secret access: no cluster-wide Secrets, admission policy on its RoleBindings
+      - run: |
+          out=$(helm template fleet charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml \
+            --api-versions admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy)
+          grep -q 'name: fleet-controller-rolebindings' <<<"$out"
+          grep -q 'FLEET_CONTROLLER_SECRETS_CLUSTERROLE: "fleet-controller-secrets"' <<<"$out"
       - run: |
           shellcheck -x -P images/machine/rootfs/usr/local/lib/multica-agent-runtime \
             images/machine/rootfs/usr/local/bin/entrypoint.sh \

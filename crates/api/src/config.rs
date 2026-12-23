@@ -126,6 +126,12 @@ pub struct Config {
     // Controller
     /// Address of the controller's health and metrics server (`/healthz`, `/readyz`, `/metrics`).
     pub controller_listen: String,
+    /// ClusterRole with the controller's Secret permissions (`FLEET_CONTROLLER_SECRETS_CLUSTERROLE`;
+    /// chart: `<release>-controller-secrets`). The controller has no cluster-wide Secret access and
+    /// binds this role to its own ServiceAccount (`FLEET_CONTROLLER_SERVICE_ACCOUNT`, in the system
+    /// namespace) in each account namespace. Unset: no RoleBinding (Secret access granted otherwise).
+    pub controller_secrets_cluster_role: Option<String>,
+    pub controller_service_account: Option<String>,
     // Backups
     /// Backup hooks on machine volumes (`FLEET_BACKUP_*`); off by default.
     pub backup: crate::backup::BackupConfig,
@@ -350,6 +356,8 @@ impl Config {
             handoff_pvc_labels: r.string_map("FLEET_HANDOFF_PVC_LABELS")?,
             handoff_pvc_annotations: r.string_map("FLEET_HANDOFF_PVC_ANNOTATIONS")?,
             controller_listen: r.string("FLEET_CONTROLLER_LISTEN", "0.0.0.0:8081"),
+            controller_secrets_cluster_role: r.opt("FLEET_CONTROLLER_SECRETS_CLUSTERROLE"),
+            controller_service_account: r.opt("FLEET_CONTROLLER_SERVICE_ACCOUNT"),
             backup: r.backup()?,
             account_namespace_labels: r.string_map("FLEET_ACCOUNT_NAMESPACE_LABELS")?,
             account_namespace_annotations: r.string_map("FLEET_ACCOUNT_NAMESPACE_ANNOTATIONS")?,

@@ -13,6 +13,7 @@ use k8s_openapi::api::networking::v1::{
     NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyIngressRule, NetworkPolicyPeer,
     NetworkPolicyPort, NetworkPolicySpec,
 };
+use k8s_openapi::api::rbac::v1::{RoleBinding, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta, OwnerReference};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -35,6 +36,9 @@ pub struct AccountObjects {
     pub quota: ResourceQuota,
     /// `None` while the source Secret is missing.
     pub key_secret: Option<Secret>,
+    /// Grants the controller its Secret access in this namespace (it has none cluster-wide);
+    /// `None` without `FLEET_CONTROLLER_SECRETS_CLUSTERROLE` / `FLEET_CONTROLLER_SERVICE_ACCOUNT`.
+    pub secrets_role_binding: Option<RoleBinding>,
     /// Shared session-handoff volume for all machines of this account: ReadWriteMany `handoff`
     /// (mode `rwx`), ReadWriteOnce `handoff-rwo` (mode `rwo`), none in modes `local` / `off`.
     pub handoff_pvc: Option<PersistentVolumeClaim>,
@@ -231,8 +235,33 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
         },
         quota,
         key_secret,
+        secrets_role_binding: secrets_role_binding(account, cfg),
         handoff_pvc: handoff_pvc(account, cfg),
     }
+}
+
+/// Name of the RoleBinding that gives the controller Secret access in an account namespace.
+pub const SECRETS_ROLE_BINDING: &str = "multica-fleet-controller-secrets";
+
+/// RoleBinding of the controller's ServiceAccount to the secrets ClusterRole in `fleet-<account>`.
+/// The chart's admission policy accepts only exactly this shape from the controller.
+pub fn secrets_role_binding(account: &Account, cfg: &Config) -> Option<RoleBinding> {
+    let role = cfg.controller_secrets_cluster_role.clone()?;
+    let sa = cfg.controller_service_account.clone()?;
+    Some(RoleBinding {
+        metadata: meta(account, SECRETS_ROLE_BINDING),
+        role_ref: RoleRef {
+            api_group: "rbac.authorization.k8s.io".into(),
+            kind: "ClusterRole".into(),
+            name: role,
+        },
+        subjects: Some(vec![Subject {
+            kind: "ServiceAccount".into(),
+            name: sa,
+            namespace: Some(cfg.system_namespace.clone()),
+            ..Default::default()
+        }]),
+    })
 }
 
 /// Name of the mover pods' egress policy (`FLEET_BACKUP_EGRESS`).
@@ -623,6 +652,37 @@ spec:
 
     fn cfg() -> Config {
         Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap()
+    }
+
+    #[test]
+    fn secrets_role_binding_binds_only_the_controller() {
+        assert!(
+            desired(&account(None), None, &cfg())
+                .secrets_role_binding
+                .is_none()
+        );
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_SYSTEM_NAMESPACE", "agents-system"),
+            (
+                "FLEET_CONTROLLER_SECRETS_CLUSTERROLE",
+                "fleet-controller-secrets",
+            ),
+            ("FLEET_CONTROLLER_SERVICE_ACCOUNT", "fleet-controller"),
+        ])
+        .unwrap();
+        let rb = desired(&account(None), None, &c)
+            .secrets_role_binding
+            .unwrap();
+        assert_eq!(rb.metadata.namespace.as_deref(), Some("fleet-alice"));
+        assert_eq!(rb.metadata.name.as_deref(), Some(SECRETS_ROLE_BINDING));
+        assert_eq!(rb.role_ref.kind, "ClusterRole");
+        assert_eq!(rb.role_ref.name, "fleet-controller-secrets");
+        let subjects = rb.subjects.unwrap();
+        assert_eq!(subjects.len(), 1);
+        assert_eq!(subjects[0].kind, "ServiceAccount");
+        assert_eq!(subjects[0].name, "fleet-controller");
+        assert_eq!(subjects[0].namespace.as_deref(), Some("agents-system"));
     }
 
     #[test]

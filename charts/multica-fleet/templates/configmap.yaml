@@ -11,6 +11,8 @@ data:
   {{- $v := .Values }}
   {{- $cfg := dict
     "FLEET_SYSTEM_NAMESPACE" .Release.Namespace
+    "FLEET_CONTROLLER_SECRETS_CLUSTERROLE" (printf "%s-controller-secrets" .Release.Name)
+    "FLEET_CONTROLLER_SERVICE_ACCOUNT" (printf "%s-controller" .Release.Name)
     "FLEET_MULTICA_SERVER_URL" $v.multica.serverUrl
     "FLEET_MULTICA_APP_URL" $v.multica.appUrl
     "FLEET_APP_NAME" $v.portal.appName

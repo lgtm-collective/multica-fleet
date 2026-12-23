@@ -10,6 +10,7 @@ use k8s_openapi::api::core::v1::{
     ConfigMap, Namespace, PersistentVolumeClaim, ResourceQuota, Secret, ServiceAccount,
 };
 use k8s_openapi::api::networking::v1::NetworkPolicy;
+use k8s_openapi::api::rbac::v1::RoleBinding;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::finalizer::{Event, finalizer};
@@ -239,7 +240,9 @@ pub async fn run(ctx: Arc<Ctx>) {
     let accounts: Api<Account> = Api::all(client.clone());
     let owned = watcher::Config::default().labels(api::ACCOUNT_LABEL);
     Controller::new(accounts, watcher::Config::default())
-        .owns(Api::<Secret>::all(client.clone()), owned.clone())
+        // No `.owns(Secret)`: the controller cannot list/watch Secrets cluster-wide (only in the
+        // system namespace and the account namespaces it binds itself in), so drift of a Secret in
+        // an account namespace is corrected by the periodic requeue below.
         .owns(Api::<ResourceQuota>::all(client.clone()), owned.clone())
         // key, tokens and env profiles the portal writes in the system namespace
         .watches(
@@ -406,6 +409,12 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     Api::<Namespace>::all(client.clone())
         .patch(&ns, &ssa(), &Patch::Apply(&objs.namespace))
         .await?;
+    // Secret access in this namespace comes only from this binding: apply it before any Secret.
+    if let Some(rb) = &objs.secrets_role_binding {
+        Api::<RoleBinding>::namespaced(client.clone(), &ns)
+            .patch(&rb.name_any(), &ssa(), &Patch::Apply(rb))
+            .await?;
+    }
     let sa = objs
         .service_account
         .metadata
@@ -508,7 +517,8 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
             .await?;
     }
 
-    // Without the key, retry sooner; otherwise the owned-object watches trigger us.
+    // Without the key, retry sooner; otherwise the owned-object watches trigger us (account-namespace
+    // Secrets are not watched: their drift is corrected here).
     Ok(Action::requeue(Duration::from_secs(if ok {
         600
     } else {
