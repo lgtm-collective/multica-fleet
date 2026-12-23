@@ -82,7 +82,10 @@ jobs:
             images/machine/rootfs/usr/local/lib/multica-agent-runtime/guard-bin/* \
             images/machine/rootfs/usr/local/lib/multica-agent-runtime/profile-bin/* \
             images/machine/rootfs/usr/local/lib/multica-agent-runtime/sandbox-bin/* \
+            images/machine/tests/data-disk.sh \
             dev/build-jobs.sh
+      # data/Docker disk formatting guard (fleet_disk_probe) on image files
+      - run: LIB=images/machine/rootfs/usr/local/lib/multica-agent-runtime images/machine/tests/data-disk.sh
 
   # Pull request image builds: build-test only. Never logs in to GHCR, has no packages:write
   # permission, and never pushes an image.

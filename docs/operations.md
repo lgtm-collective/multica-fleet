@@ -355,7 +355,13 @@ it: creating 20,000 files took 22 s on a virtio-fs `/data` against 0.2 s on `/de
 with `volumeMode: Block` in `storage.dataStorageClassName` (`FLEET_DATA_STORAGE_CLASS`; empty =
 `storage.storageClassName`), passes it as `/dev/data-disk` (`FLEET_DATA_DEVICE`) instead of mounting
 it, and the image formats it ext4 on first use and mounts it at `/data` inside the VM — the same way
-as the Docker disk. Check on a machine: `findmnt /data` shows ext4 on `/dev/data-disk`, and with
+as the Docker disk. Only a provably blank device is formatted (`fleet_disk_probe` in `fleet.sh`): no
+signature found by `blkid -p`, the first 4 KiB read back as zeros and no ext4 backup superblock at
+block 32768. A device that cannot be read, holds an unknown signature or leftover data, or whose
+primary superblock is damaged is left untouched: the entrypoint logs `WARN: ... not formatting it`
+and the machine starts with `/data` on the image (not persistent) or Docker data on `/data`. Repair
+or clear such a device by hand (`e2fsck -b 32768`; a new volume with leftovers:
+`dd if=/dev/zero of=<dev> bs=4096 count=1`) and restart the machine. Check on a machine: `findmnt /data` shows ext4 on `/dev/data-disk`, and with
 Docker `findmnt /data/docker` the Docker disk on top of it;
 `cd /data && time sh -c 'mkdir -p b && for i in $(seq 20000); do : > b/$i; done; rm -rf b'` drops
 from ~22 s to under a second.

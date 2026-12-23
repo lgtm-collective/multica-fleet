@@ -123,6 +123,7 @@ out=$(env MULTICA_CLAUDE_PATH=/usr/local/lib/multica-agent-runtime/sandbox-bin/c
   || fail "COLD_RESUME=off still wraps claude"
 /usr/local/lib/multica-agent-runtime/guard-bin/claude --version | grep -q 'Claude Code' || fail "guard shim --version"
 run_tests cold-resume-tests 1 /tests/cold-resume.sh
+run_tests data-disk-tests 1 /tests/data-disk.sh
 
 step "env profiles"
 prof_lib='. /usr/local/lib/multica-agent-runtime/common.sh; AGENT_ENV_FILE=/dev/null; . /usr/local/lib/multica-agent-runtime/claude.sh; . /usr/local/lib/multica-agent-runtime/env-profile.sh'

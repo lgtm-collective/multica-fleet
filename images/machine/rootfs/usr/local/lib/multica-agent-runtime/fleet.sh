@@ -1,13 +1,48 @@
 # shellcheck shell=bash
 # multica-fleet additions to the entrypoint.
 
+# Formatting guard for fleet_data_disk and fleet_docker_disk: prints `filesystem` or `blank` for the
+# block device $1, or warns and fails when that cannot be told safely. Only `blank` is ever
+# formatted. `blkid` exit 2 alone ("nothing found") is not enough: it is also what blkid returns
+# when it cannot open or read the device, and a damaged superblock looks the same. So a blank device
+# must also read back zeros in its first 4 KiB (primary ext4 superblock, partition tables, the
+# start of most filesystems; LVM and CSI drivers zero at least that much of a new volume), and hold
+# no ext4 backup superblock where the mkfs below puts the first one (block 32768 of 4 KiB): that
+# catches an own disk whose primary superblock was wiped. An unreadable device, a probe error,
+# several signatures or leftover bytes are never formatted.
+fleet_disk_probe() {
+  local dev=$1 rc=0
+  blkid -p "$dev" >/dev/null 2>&1 || rc=$?
+  case $rc in
+    0) echo filesystem; return 0 ;;
+    2) ;;
+    *) warn "probing $dev failed (blkid exit $rc): not formatting it"; return 1 ;;
+  esac
+  rc=0
+  cmp -s -n 4096 "$dev" /dev/zero || rc=$?
+  case $rc in
+    0) ;;
+    1) warn "$dev has no known filesystem but is not blank (first 4 KiB not zero): not formatting it"
+       return 1 ;;
+    *) warn "reading $dev failed: not formatting it"; return 1 ;;
+  esac
+  if dumpe2fs -h -o superblock=32768 -o blocksize=4096 "$dev" >/dev/null 2>&1; then
+    warn "$dev has a damaged ext4 filesystem (backup superblock found): not formatting it," \
+      "repair it with e2fsck -b 32768"
+    return 1
+  fi
+  echo blank
+}
+
 # Docker data on a block volume (overlay2 does not work on virtio-fs under Kata): format
-# $FLEET_DOCKER_DEVICE as ext4 on first use and mount it at $DIND_DATA_ROOT. Root phase only.
+# $FLEET_DOCKER_DEVICE as ext4 on first use (only when blank, see fleet_disk_probe) and mount it at
+# $DIND_DATA_ROOT. Root phase only.
 # Data volume in Block mode (FLEET_DATA_VOLUME_MODE=Block): the controller passes the raw device
 # instead of mounting the PVC (under Kata a filesystem PVC goes through virtio-fs, ~100x slower per
-# file operation). Format it as ext4 on first use, grow it after a volume expansion and mount it at
-# /data inside the VM. Root phase, before the chown of /data and before fleet_docker_disk (Docker
-# data defaults to /data/docker). Never fatal: without the device /data stays the image directory.
+# file operation). Format it as ext4 on first use (only when blank, see fleet_disk_probe), grow it
+# after a volume expansion and mount it at /data inside the VM. Root phase, before the chown of
+# /data and before fleet_docker_disk (Docker data defaults to /data/docker). Never fatal: without the
+# device, or when it cannot be told blank, /data stays the image directory.
 # Single-disk layout in Block mode (FLEET_HOME_ON_DATA): the same ext4 also holds /home/agent; its
 # `home` directory is mounted there after /data is mounted. Kubernetes mounts profile files under
 # /home/agent before the entrypoint runs, so those submounts are cloned into the data disk's home
@@ -22,7 +57,12 @@ fleet_data_disk() {
   fi
   mkdir -p /data
   if mountpoint -q /data; then return 0; fi
-  if ! blkid "$dev" >/dev/null 2>&1; then
+  local state
+  if ! state=$(fleet_disk_probe "$dev"); then
+    warn "/data is not persistent"
+    return 0
+  fi
+  if [ "$state" = blank ]; then
     log "formatting $dev (ext4) for /data"
     if ! mkfs.ext4 -q -L data -E lazy_itable_init=1,lazy_journal_init=1 "$dev"; then
       warn "formatting $dev failed: /data is not persistent"
@@ -79,7 +119,12 @@ fleet_docker_disk() {
   fi
   mkdir -p "$DIND_DATA_ROOT"
   if mountpoint -q "$DIND_DATA_ROOT"; then return 0; fi
-  if ! blkid "$dev" >/dev/null 2>&1; then
+  local state
+  if ! state=$(fleet_disk_probe "$dev"); then
+    warn "Docker data stays on /data"
+    return 0
+  fi
+  if [ "$state" = blank ]; then
     log "formatting $dev (ext4) for Docker data"
     mkfs.ext4 -q -L docker -E lazy_itable_init=1,lazy_journal_init=1 "$dev"
   fi
