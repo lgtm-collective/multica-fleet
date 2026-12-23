@@ -8,7 +8,7 @@ why it works that way. `../README.md` is the short project README and install gu
 | [architecture.md](architecture.md) | components, CRDs, the life of a machine, storage and retention, handoff, security |
 | [portal.md](portal.md) | the web UI: login, machines, agents, agent profiles, subscriptions, usage, audit |
 | [operations.md](operations.md) | install, upgrade, configuration, backups, troubleshooting, cluster tests |
-| [development.md](development.md) | local build setup, test commands and CI job overview |
+| [development.md](development.md) | local build setup, test commands, CI job overview, README screenshots |
 | [status.md](status.md) | what is implemented and the current open points |
 | [../README.md](../README.md) | short project README, requirements, quick install |
 

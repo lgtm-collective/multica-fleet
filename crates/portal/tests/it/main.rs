@@ -7,6 +7,7 @@ mod agents;
 mod machines;
 mod oidc_flow;
 mod onboarding;
+mod screenshots;
 mod skeleton;
 mod skills;
 mod sso;

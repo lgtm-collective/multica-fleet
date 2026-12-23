@@ -1,5 +1,59 @@
 # multica-fleet
 
+**Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes.**
+
+Every user gets their own always-on agent machines: the stock `multica daemon` with Claude Code,
+Codex, Pi and Oh My Pi, a Docker engine and Nix, each in its own Kata VM. Users run them from a web
+portal with OIDC login; admins describe what a machine may be (image, CLIs, resources, network) as
+Kubernetes resources and keep them in Git.
+
+![Machines page of the portal: three machines with live phase, node, running tasks and profile](docs/screenshots/machines.png)
+
+[Features](#features) · [Screenshots](#screenshots) · [Why](#why-this-repo-exists) ·
+[How it works](#how-it-works) · [Requirements](#requirements) · [Install](#install) ·
+[Troubleshooting](#troubleshooting) · [Documentation](#documentation)
+
+## Features
+
+**For users** (portal, see [docs/portal.md](docs/portal.md))
+
+- **Machines** — create, edit, pause/resume, restart and delete; live phase, CPU/memory/process/network
+  charts, the agent CLIs running right now with their context-window usage, pod log, workspace and disk
+  cleanup, file upload and a browser terminal.
+- **Agents** — create Multica agents on your machines: CLI, model picker, subscription, agent profiles,
+  handoff and auto-compact thresholds, sharing with a user group; follow a run live.
+- **Agent profiles** — named sets of variables (tokens, API keys), MCP servers and skill sets, merged
+  per task; collisions between profiles are refused before saving.
+- **Subscriptions and usage** — CLI logins (Claude Code token, API keys, login files, or a login terminal)
+  and the plan-limit windows of each subscription.
+- **Session handoff** — an agent CLI session can continue on another CLI or another machine of the same
+  account through a shared per-account volume.
+
+**For admins** (see [docs/operations.md](docs/operations.md))
+
+- **Declarative** — `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset` (inline or
+  synced from Git), `SharedAgentProfile` and `SharedUserGroup` are CRDs; apply them with kubectl, Flux or
+  Argo CD.
+- **Isolation** — one namespace per account with quota and default-deny NetworkPolicies, per-profile
+  egress presets, every machine in a Kata VM.
+- **Safe updates** — profile or image changes drain the daemon and restart a machine only when no task
+  runs; parallel restarts are limited.
+- **Operations** — admin page (accounts, machines, images, capacity), audit log, Prometheus metrics,
+  optional volume backups and restore, kept volumes that expire.
+
+## Screenshots
+
+| Machine detail | Agents |
+|---|---|
+| [![Machine detail: CPU, memory, process and network charts, machine facts and two agent CLIs running with their context-window usage](docs/screenshots/machine.png)](docs/screenshots/machine.png) | [![Agents: two agents working on an issue, with CLI, model, machine, subscription and agent profiles](docs/screenshots/agents.png)](docs/screenshots/agents.png) |
+| **Agent profiles** | **New machine** |
+| [![Agent profiles: own profiles with variables and MCP servers, and a read-only shared profile from the admins](docs/screenshots/agent-profiles.png)](docs/screenshots/agent-profiles.png) | [![New machine: a name and one of the admin-defined machine profiles](docs/screenshots/new-machine.png)](docs/screenshots/new-machine.png) |
+| **Machine profiles** | |
+| [![Machine profiles: read-only list of the admin-managed profiles with image, runtime class, Docker, egress, CLIs and resources](docs/screenshots/machine-profiles.png)](docs/screenshots/machine-profiles.png) | |
+
+The screenshots show the real portal against mocked Kubernetes, Multica and machine APIs with sample
+data; [docs/development.md](docs/development.md#screenshots) explains how to regenerate them.
+
 ## Why this repo exists
 
 Multica has no native Kubernetes story today. Its execution model is a **daemon on a machine** that claims
@@ -20,32 +74,11 @@ on Kubernetes (including [kagent](https://kagent.dev) users) keep asking for ups
   scaling out or failing over needs runtime pools or several runtimes per agent.
 
 Until upstream offers this, **this repository is a temporary workaround**: it runs the stock Multica
-daemon unchanged inside one permanent pod per user ("machine"), and adds the missing management layer
+daemon unchanged inside one permanent pod per user machine, and adds the missing management layer
 around it (controller, portal with OIDC login, declarative machine profiles, MCP servers, subscriptions).
-It never speaks the daemon protocol and does not patch Multica. If upstream gains native Kubernetes
-runtimes, this project is expected to shrink or be retired in favour of it.
-
-Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes.
-
-One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
-(Claude Code, Codex, Pi, Oh My Pi), OmniSession, a rootful Docker engine and Nix inside a
-Kata VM, plus `fleet-agent` for terminal, health, usage, handoff and disk. Users get their own machines
-and manage them in a web portal (OIDC login, their own Multica key): create/edit/pause/delete,
-subscriptions (CLI logins), agent profiles (variables, MCP servers, skill sets), agents with model
-picker, live activity, direct-handoff threshold, usage, terminal. Agent CLI sessions
-can continue on another CLI or another machine of the same account through the shared handoff store.
-Machine profiles (image, VM, Docker, CLIs, parallel tasks, resources, placement) and MCP servers are
-declarative Kubernetes resources maintained by the admins. multica-fleet never speaks the daemon
-protocol — it manages pods, volumes, logins and settings.
-
-The machine image (`images/machine`) is built here, by this repository's CI, from public base images (Ubuntu,
-Nix, Node, the Multica backend's static CLI/daemon) and the local `rootfs/`. There is no dependency on a
-prebuilt `multica-agent-runtime` image — nothing pulls, extends or runs one.
-
-- Documentation: `docs/` — [architecture](docs/architecture.md), [portal](docs/portal.md),
-  [operations](docs/operations.md) and [implementation status + open points](docs/status.md). This is the
-  source of truth for what is implemented and why.
-- Repository rules for agents: `AGENTS.md`
+It never speaks the daemon protocol and does not patch Multica — it manages pods, volumes, logins and
+settings. If upstream gains native Kubernetes runtimes, this project is expected to shrink or be retired
+in favour of it.
 
 ## How it works
 
@@ -66,6 +99,8 @@ API group `fleet.multica-community.github.io/v1alpha1`:
 | `McpServer` | namespaced, **system namespace only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
 | `PiSharedProvider` | namespaced, **system namespace only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP catalogs and can be picked (with a model) on the Agents page without a personal subscription |
 | `SharedSkillset` (`fss`) | namespaced, **system namespace only** | an admin-defined skill set (`description`, `groups`) whose skills are either inline (`skills: {name: markdown}`) or fetched from a Git repository (`source.git`: HTTPS URL, optional ref/path, optional auth Secret, sync interval default `1h`), visible read-only to the listed OIDC `groups` (empty = everyone); the controller resolves allowed sets into the account profiles Secret and users can pick them in agent profiles next to their own sets |
+| `SharedAgentProfile` (`fap`) | namespaced, **system namespace only** | an admin-defined agent profile (`vars`, `secretVars` read from Secrets, `mcpServers`, `skillsets`) visible read-only to the listed OIDC `groups` (empty = everyone); agents pick it like an own profile |
+| `SharedUserGroup` (`fug`) | namespaced, **system namespace only** | a named list of Multica users (emails) that users whose OIDC `groups` match may share agents with |
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
 resources). An **agent profile** (portal page "Agent profiles"; "env profile" inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers
@@ -176,6 +211,10 @@ tagged `main` and `sha-<short>`:
 | `ghcr.io/lgtm-collective/multica-fleet-portal:main` | distroless portal (templates/static compiled in) |
 | `ghcr.io/lgtm-collective/multica-fleet-machine:main` | Ubuntu 26.04 machine: Multica `v0.15.0`, CLIs, OmniSession, Docker, Nix, Chrome/Playwright, Azure CLI, `fleet-agent` |
 
+The machine image (`images/machine`) is built here from public base images (Ubuntu, Nix, Node, the
+Multica backend's static CLI/daemon) and the local `rootfs/`; nothing pulls, extends or runs a prebuilt
+`multica-agent-runtime` image.
+
 Pin `sha-<short>` instead of `main` for a reproducible install (`controller.image.tag`,
 `portal.image.tag`, `machine.image`).
 
@@ -284,6 +323,8 @@ keeps the volumes (`storage.reclaimPolicy=Retain`). Record findings in the issue
 
 ## Local development
 
+Details, build setup and token-sparing checks: [docs/development.md](docs/development.md).
+
 ```sh
 nix develop                 # cargo, rustc, rustfmt, clippy, kubectl, helm, kind, shellcheck, node, esbuild, python3, jq
 cargo fmt --all --check
@@ -308,18 +349,10 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests:
-
-- `rust`: `cargo fmt --check`, `clippy -D warnings`, `cargo test`.
-- `deny`: `cargo deny` (`deny.toml`) — licenses, crate sources and bans fail the run; RustSec
-  advisories only warn.
-- `chart-and-scripts`: `helm lint` (namespace `fleet-system`), `helm template` in another
-  namespace (checks `FLEET_SYSTEM_NAMESPACE`) with the optional metrics/backup parts, and
-  `shellcheck`.
-- `images` (pull requests only): matrix build of controller, portal and machine images; no GHCR
-  login, no `packages: write` permission and `push: false` — PR builds never push images.
-- `images-push` (pushes to `main` only): builds and pushes the three images (`sha-<short>`), then
-  `tag-main` moves `:main` after all checks pass.
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests: `rust` (fmt, clippy, tests),
+`deny` (`cargo deny`), `chart-and-scripts` (`helm lint`/`helm template`, shellcheck), image builds on
+pull requests (never pushed) and image builds + pushes on `main` (`sha-<short>`, then `:main` after all
+checks pass). Job details: [docs/development.md](docs/development.md#ci).
 
 Dependency updates: `renovate.json` (needs the Renovate GitHub app on the repository) groups Rust
 crates, GitHub Actions, Dockerfile base images and the machine image's `# renovate:` tool versions
@@ -354,7 +387,7 @@ manual.
 
 ```
 crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiSharedProvider,
-                      SharedSkillset), FLEET_* config, backup hooks, token/URL helpers, crdgen
+                      SharedSkillset, SharedAgentProfile, SharedUserGroup), FLEET_* config, backup hooks, token/URL helpers, crdgen
 crates/multica-client Multica API client (me, workspaces, runtimes, agents, tasks)
 crates/plan-limits    plan-limit windows of Claude and OpenCode Go (portal + fleet-agent)
 crates/controller     Account + Machine reconcilers and Git-backed SharedSkillset sync (pure desired-object builders + kube-runtime loops)
@@ -369,6 +402,20 @@ images/controller     controller image
 images/portal         portal image
 docs                  living documentation: architecture, portal, operations, status/open points
 ```
+
+## Documentation
+
+`docs/` is the source of truth for what is implemented and why ([index](docs/README.md)):
+
+| Document | Contents |
+|---|---|
+| [architecture.md](docs/architecture.md) | components, CRDs, the life of a machine, storage and retention, handoff, security |
+| [portal.md](docs/portal.md) | the web UI page by page: login, machines, agents, agent profiles, subscriptions, usage, audit |
+| [operations.md](docs/operations.md) | install, upgrade, configuration, backups, troubleshooting, cluster tests |
+| [development.md](docs/development.md) | local build setup, test commands, CI jobs, screenshots |
+| [status.md](docs/status.md) | what is implemented and the current open points |
+
+Rules for agents working in this repository: [AGENTS.md](AGENTS.md).
 
 ## License
 

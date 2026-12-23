@@ -50,3 +50,17 @@ GitHub Actions runs on pushes to `main` and pull requests:
 
 The machine and control-plane Rust images build dependencies in a separate cargo-chef layer
 (`cargo chef cook`) cached by the GHA layer cache, so code-only changes rebuild only local crates.
+
+## Screenshots
+
+The README screenshots (`docs/screenshots/*.png`) come from a demo portal: the real router against
+mocked Kubernetes, Multica and fleet-agent APIs with sample data (`crates/portal/tests/it/screenshots.rs`,
+an ignored test that serves until stopped):
+
+```sh
+FLEET_DEMO_PORT=8099 cargo test --workspace -- --ignored --nocapture screenshots::demo_portal
+```
+
+It prints `COOKIE fleet-session=…`; set that cookie for `http://127.0.0.1:8099` in a browser (or a
+Playwright context), open the pages and capture them at 1440 px width. Change the sample data in that
+file when a page gains something worth showing.
