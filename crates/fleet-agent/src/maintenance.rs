@@ -6,6 +6,10 @@
 //! | `POST /v1/workspaces/delete` | delete idle workspaces / task directories (`{"items":[{dir,task?,confirm}]}`) |
 //! | `POST /v1/maintenance` | `{"action":"docker-prune"\|"nix-gc", ...}`: run the cleanup, return its output |
 //!
+//! [`spawn_auto_clean`] is always on: whenever a new task directory appears (a task starts) and
+//! less than the minimum share of the workspaces disk is free, it deletes the least recently used
+//! idle workspace data until enough is free ([`workspaces::free_up`]).
+//!
 //! Listing and deleting go through [`crate::workspaces`] (never deletes anything that is or looks
 //! in use). Docker and Nix commands are built here from a closed set of actions and validated
 //! numbers; no part of the request becomes a shell word.
@@ -156,6 +160,75 @@ pub async fn delete(State(st): State<Arc<AgentState>>, Json(body): Json<Value>) 
         }
         Err(r) => r,
     }
+}
+
+/// Watches the workspaces root for new task directories (every `every`); when one appears and
+/// less than `min_free` (share) of its file system is free, runs [`workspaces::free_up`].
+pub fn spawn_auto_clean(st: Arc<AgentState>, every: Duration, min_free: f64) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut known: Option<std::collections::HashSet<String>> = None;
+        loop {
+            tick.tick().await;
+            let root = st.workspaces.root.clone();
+            let Ok((dirs, free)) = tokio::task::spawn_blocking(move || {
+                (workspaces::task_dirs(&root), workspaces::free_share(&root))
+            })
+            .await
+            else {
+                continue;
+            };
+            let started = known.as_ref().map(|k| dirs.difference(k).count());
+            known = Some(dirs);
+            if started.unwrap_or(0) == 0 || free.is_none_or(|f| f >= min_free) {
+                continue;
+            }
+            tracing::info!(
+                free_percent = (free.unwrap_or(0.0) * 1000.0).round() / 10.0,
+                min_percent = min_free * 100.0,
+                "task started with little free disk space, deleting the oldest idle workspace data"
+            );
+            let ctx = context(&st).await;
+            let root = st.workspaces.root.clone();
+            let r = blocking(&st, MAINTENANCE_TIMEOUT, move |cfg| {
+                workspaces::free_up(cfg, &ctx, min_free, &|| workspaces::free_share(&root))
+            })
+            .await;
+            let Ok(v) = r else { continue };
+            let deleted: Vec<String> = v["deleted"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|d| match d["task"].as_str() {
+                    Some(t) => format!(
+                        "{}/{t} ({})",
+                        d["dir"].as_str().unwrap_or(""),
+                        d["size"].as_str().unwrap_or("")
+                    ),
+                    None => format!(
+                        "{} ({})",
+                        d["dir"].as_str().unwrap_or(""),
+                        d["size"].as_str().unwrap_or("")
+                    ),
+                })
+                .collect();
+            let after = v["free_after"].as_f64().unwrap_or(0.0);
+            if after < min_free {
+                tracing::warn!(
+                    ?deleted,
+                    free_percent_after = (after * 1000.0).round() / 10.0,
+                    "nothing more deletable, disk still short of free space"
+                );
+            } else {
+                tracing::info!(
+                    ?deleted,
+                    free_percent_after = (after * 1000.0).round() / 10.0,
+                    "freed disk space"
+                );
+            }
+        }
+    });
 }
 
 /// Last lines of command output (docker prune prints one line per removed object).

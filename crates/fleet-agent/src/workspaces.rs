@@ -768,10 +768,8 @@ fn detect_in_use(ws: &mut Workspace, procs: &[ProcHit], locks: &Locks, cfg: &Con
     ws.reasons = reasons;
 }
 
-/// All workspaces with size, activity and in-use state (no absolute paths).
-pub fn snapshot(cfg: &Config, ctx: &Context) -> Value {
-    let started = Instant::now();
-    let deadline = started + cfg.scan_budget;
+fn scan_all(cfg: &Config, ctx: &Context) -> (Vec<Workspace>, View) {
+    let deadline = Instant::now() + cfg.scan_budget;
     let mut list: Vec<Workspace> = list_dir(&cfg.root)
         .iter()
         .filter(|e| !e.starts_with('.') && !INFRA_DIRS.contains(&e.as_str()))
@@ -784,6 +782,13 @@ pub fn snapshot(cfg: &Config, ctx: &Context) -> Value {
     for ws in &mut list {
         detect_in_use(ws, &procs, &locks, cfg, &view);
     }
+    (list, view)
+}
+
+/// All workspaces with size, activity and in-use state (no absolute paths).
+pub fn snapshot(cfg: &Config, ctx: &Context) -> Value {
+    let started = Instant::now();
+    let (mut list, view) = scan_all(cfg, ctx);
     list.sort_by_key(|w| std::cmp::Reverse(w.size));
     let now = now_secs();
     let tasks: Vec<&TaskDir> = list.iter().flat_map(|w| &w.tasks).collect();
@@ -1091,6 +1096,91 @@ pub fn delete_many(cfg: &Config, ctx: &Context, request: &Value) -> Result<Value
     Ok(json!({"deleted": deleted, "failed": failed, "skipped": skipped, "dry_run": false}))
 }
 
+// ------------------------------------------------------------------ automatic cleanup
+
+/// Share of the file system holding `path` that is still free for unprivileged writers.
+pub fn free_share(path: &Path) -> Option<f64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs only writes into the zeroed struct we own; `c` is NUL-terminated.
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 || s.f_blocks == 0 {
+        return None;
+    }
+    Some(s.f_bavail as f64 / s.f_blocks as f64)
+}
+
+/// `<workspace>/<task>` of every task directory (two `readdir`s, cheap): a new entry means a
+/// new task started.
+pub fn task_dirs(root: &Path) -> HashSet<String> {
+    list_dir(root)
+        .into_iter()
+        .filter(|w| !w.starts_with('.'))
+        .flat_map(|w| {
+            list_dir(&root.join(&w))
+                .into_iter()
+                .filter(|t| !t.starts_with('.'))
+                .map(move |t| format!("{w}/{t}"))
+        })
+        .collect()
+}
+
+/// Frees space when less than `min_free` (share, 0..1) of the file system is free: empties the
+/// trash, then deletes the least recently used deletable data one at a time, re-checking the free
+/// space after each, until `min_free` is reached or nothing deletable is left. Candidates are idle
+/// whole workspaces and, inside workspaces that are in use, their idle task directories. The same
+/// rules as a manual deletion apply ([`delete_one`] scans the directory again right before it);
+/// workspaces whose scan did not finish are left alone.
+pub fn free_up(
+    cfg: &Config,
+    ctx: &Context,
+    min_free: f64,
+    free: &dyn Fn() -> Option<f64>,
+) -> Value {
+    let before = free();
+    let mut result = json!({"free_before": before, "deleted": [], "skipped": []});
+    if before.is_none_or(|f| f >= min_free) {
+        result["free_after"] = json!(before);
+        return result;
+    }
+    // under pressure the trash is not kept: it counts against the same disk
+    let cfg = &Config {
+        keep_trash_hours: 0.0,
+        ..cfg.clone()
+    };
+    purge_trash(&cfg.root, 0.0);
+    let (list, _) = scan_all(cfg, ctx);
+    let mut candidates: Vec<(f64, String, Option<String>)> = vec![];
+    for ws in list.iter().filter(|w| !w.partial) {
+        if ws.deletable() {
+            candidates.push((ws.newest, ws.dir.clone(), None));
+        } else {
+            candidates.extend(
+                ws.tasks
+                    .iter()
+                    .filter(|t| t.deletable())
+                    .map(|t| (t.newest, ws.dir.clone(), Some(t.name.clone()))),
+            );
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut deleted, mut skipped) = (vec![], vec![]);
+    for (_, dir, task) in candidates {
+        if free().is_none_or(|f| f >= min_free) {
+            break;
+        }
+        let confirm = task.clone().unwrap_or_else(|| dir.clone());
+        match delete_one(cfg, ctx, &dir, task.as_deref(), &confirm) {
+            Ok(r) => deleted.push(r),
+            Err(e) => skipped.push(json!({"dir": dir, "task": task, "error": e.message})),
+        }
+    }
+    result["deleted"] = json!(deleted);
+    result["skipped"] = json!(skipped);
+    result["free_after"] = json!(free());
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1250,6 +1340,50 @@ mod tests {
         // the trash is emptied right away (keep 0 h)
         assert!(list_dir(&cfg.root.join(TRASH)).is_empty());
         assert!(delete_many(&cfg, &ctx(), &json!({"items": []})).is_err());
+    }
+
+    #[test]
+    fn frees_space_oldest_first_until_enough_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = setup(dir.path());
+        let other = cfg.root.join("other-ffffffffffff");
+        age(&other, 5 * 3600);
+        let acme = cfg.root.join("acme-0123456789ab");
+        // enough free: nothing happens
+        let v = free_up(&cfg, &ctx(), 0.25, &|| Some(0.5));
+        assert_eq!(v["deleted"], json!([]), "{v}");
+        assert!(other.exists());
+        // the oldest idle data goes first, then the check stops it
+        let freed = || if other.exists() { Some(0.1) } else { Some(0.3) };
+        let v = free_up(&cfg, &ctx(), 0.25, &freed);
+        assert_eq!(v["deleted"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["deleted"][0]["dir"], "other-ffffffffffff");
+        assert_eq!(v["free_after"], 0.3);
+        assert!(!other.exists());
+        assert!(acme.join("home-1").exists());
+        // still short: the idle task of the workspace in use, never the fresh one
+        let v = free_up(&cfg, &ctx(), 0.25, &|| Some(0.1));
+        assert_eq!(v["deleted"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["deleted"][0]["task"], "home-1");
+        assert!(!acme.join("home-1").exists());
+        assert!(acme.join("home-2").exists());
+        assert!(list_dir(&cfg.root.join(TRASH)).is_empty());
+        assert!(cfg.root.join(".repos/x").exists());
+    }
+
+    #[test]
+    fn lists_task_dirs_and_free_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = setup(dir.path());
+        let mut dirs: Vec<String> = task_dirs(&cfg.root).into_iter().collect();
+        dirs.sort();
+        assert_eq!(
+            dirs,
+            ["acme-0123456789ab/home-1", "acme-0123456789ab/home-2"]
+        );
+        let f = free_share(&cfg.root).unwrap();
+        assert!((0.0..=1.0).contains(&f));
+        assert!(free_share(&cfg.root.join("missing")).is_none());
     }
 
     #[test]

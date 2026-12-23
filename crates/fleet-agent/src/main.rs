@@ -12,7 +12,8 @@ use tracing_subscriber::EnvFilter;
 /// (default 1800), `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, default 300),
 /// `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_CLAUDE_PROBE_URL` (default `off`) /
 /// `FLEET_AGENT_CLAUDE_PROBE_MODEL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables one),
-/// `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5), `FLEET_AGENT_STATS_HISTORY` (kept
+/// `FLEET_AGENT_MIN_FREE_PERCENT` (automatic workspace cleanup at task start below this share of
+/// free space on the workspaces disk, default 25, always on: 1–90), `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5), `FLEET_AGENT_STATS_HISTORY` (kept
 /// samples, default 180; 0 = no sampling), `FLEET_AGENT_CONTEXT_SECONDS` (context window history
 /// interval of running tasks, default 10; 0 = only on request), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (default 5; 0 =
 /// off), `AGENT_PROFILES_DIR`, `AGENT_SUBSCRIPTIONS_DIR`, and the web UI's `WEBUI_*` workspace
@@ -192,7 +193,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => 10.0,
     };
     state.context.every = context_secs.max(1.0);
+    let min_free: f64 = match env("FLEET_AGENT_MIN_FREE_PERCENT") {
+        Some(v) => v
+            .trim()
+            .trim_end_matches('%')
+            .parse()
+            .map_err(|e| format!("FLEET_AGENT_MIN_FREE_PERCENT={v:?}: {e}"))?,
+        None => 25.0,
+    };
     let state = Arc::new(state);
+    fleet_agent::maintenance::spawn_auto_clean(
+        state.clone(),
+        Duration::from_secs(10),
+        min_free.clamp(1.0, 90.0) / 100.0,
+    );
     if state.stats.is_some() && context_secs > 0.0 {
         tasks::spawn_context_loop(
             state.clone(),
