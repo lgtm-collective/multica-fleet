@@ -24,6 +24,7 @@
 //! `cold-resume [claude args...]` ([`cold_resume`]), `handoff ...` ([`handoff`]),
 //! `profiles-summary <dir>` ([`profiles`]) and `sync-profiles` ([`sync`]).
 
+pub mod checkout_fallback;
 pub mod clock;
 pub mod cold_resume;
 pub mod compact;

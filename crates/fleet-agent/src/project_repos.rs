@@ -119,7 +119,7 @@ fn list_urls(out: &Output) -> Option<Vec<String>> {
     )
 }
 
-fn origin_of(env: &EnvMap, dir: &Path) -> Option<String> {
+pub(crate) fn origin_of(env: &EnvMap, dir: &Path) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)

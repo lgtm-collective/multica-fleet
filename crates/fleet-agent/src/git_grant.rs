@@ -23,6 +23,9 @@
 //! `FLEET_GIT_GRANT_LOCK_DIR` (default `$XDG_RUNTIME_DIR/git-grants` / `.../git-grant-locks`,
 //! `XDG_RUNTIME_DIR` default `/run/agent`), `FLEET_GIT_GRANT_LOCK_TIMEOUT` (seconds, default 120),
 //! `FLEET_MULTICA_CLI_REAL` (the real CLI, set by `env-profile`).
+//!
+//! `AGENT_GIT_CLONE_FALLBACK=on` (agent profile): when the daemon refuses a checkout because the
+//! runtime owner did not trigger the run, clone it in the task instead (`crate::checkout_fallback`).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -423,8 +426,11 @@ pub fn main_multica_cli(args: Vec<String>) -> ! {
             && t.chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     });
-    let key = checkout_url(&args).and_then(|u| RepoKey::from_url(&u));
-    let (Some(task), Some(key), false) = (task, key, disabled(&std_env)) else {
+    let url = checkout_url(&args);
+    let key = url.as_deref().and_then(RepoKey::from_url);
+    let env: EnvMap = std::env::vars().collect();
+    let fallback = crate::checkout_fallback::enabled(&env);
+    let (Some(task), Some(key), true) = (task, key, !disabled(&std_env) || fallback) else {
         let err = Command::new(&real).args(&args).exec();
         eprintln!(
             "multica (fleet-agent): cannot run {}: {err}",
@@ -432,47 +438,141 @@ pub fn main_multica_cli(args: Vec<String>) -> ! {
         );
         std::process::exit(127);
     };
-    let grants = runtime_dir(&std_env, "FLEET_GIT_GRANT_DIR", "git-grants").join(&task);
+    let (lock, grant) = if disabled(&std_env) {
+        (None, None)
+    } else {
+        lend_credential(&task, key, &env)
+    };
+    let status = if fallback {
+        run_capturing_stderr(&real, &args)
+    } else {
+        Command::new(&real)
+            .args(&args)
+            .status()
+            .map(|s| (s, String::new()))
+    };
+    drop(grant);
+    drop(lock);
+    match status {
+        Ok((s, _)) if s.success() => std::process::exit(0),
+        Ok((_, stderr)) if fallback && stderr.contains(crate::checkout_fallback::REFUSAL) => {
+            std::process::exit(clone_fallback(
+                &args,
+                url.as_deref().unwrap_or_default(),
+                &task,
+                &env,
+            ))
+        }
+        Ok((s, _)) => std::process::exit(s.code().unwrap_or(1)),
+        Err(e) => {
+            eprintln!("multica (fleet-agent): cannot run {}: {e}", real.display());
+            std::process::exit(127);
+        }
+    }
+}
+
+/// Takes the per-URL lock and opens the grant socket for one checkout (both best effort).
+fn lend_credential(task: &str, key: RepoKey, env: &EnvMap) -> (Option<UrlLock>, Option<Grant>) {
+    let grants = runtime_dir(&std_env, "FLEET_GIT_GRANT_DIR", "git-grants").join(task);
     let locks = runtime_dir(&std_env, "FLEET_GIT_GRANT_LOCK_DIR", "git-grant-locks");
     let timeout = std_env("FLEET_GIT_GRANT_LOCK_TIMEOUT")
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(120);
     let lock = match lock_url(&locks, &key, Duration::from_secs(timeout)) {
-        Ok(l) => Some(l),
+        Ok(l) => l,
         Err(e) if e.starts_with("another checkout") => {
             eprintln!("multica (fleet-agent): {e}");
             std::process::exit(1);
         }
         Err(e) => {
             eprintln!("multica (fleet-agent): WARN: no git credential grant ({e})");
-            None
+            return (None, None);
         }
     };
-    let env: EnvMap = std::env::vars().collect();
+    let env = env.clone();
     let fill_key = key.clone();
-    let grant = if lock.is_some() {
-        match open_grant(
-            &grants,
-            key,
-            Box::new(move || credential_fill(&fill_key, &env)),
-        ) {
-            Ok(g) => Some(g),
-            Err(e) => {
-                eprintln!("multica (fleet-agent): WARN: no git credential grant ({e})");
-                None
+    match open_grant(
+        &grants,
+        key,
+        Box::new(move || credential_fill(&fill_key, &env)),
+    ) {
+        Ok(g) => (Some(lock), Some(g)),
+        Err(e) => {
+            eprintln!("multica (fleet-agent): WARN: no git credential grant ({e})");
+            (Some(lock), None)
+        }
+    }
+}
+
+/// Runs the real CLI with stdout inherited and stderr passed through while it is kept (the last
+/// 64 KiB) to recognise the daemon's refusal.
+fn run_capturing_stderr(
+    real: &Path,
+    args: &[String],
+) -> std::io::Result<(std::process::ExitStatus, String)> {
+    let mut child = Command::new(real)
+        .args(args)
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut kept: Vec<u8> = Vec::new();
+    if let Some(mut err) = child.stderr.take() {
+        let mut buf = [0u8; 8192];
+        let mut out = std::io::stderr();
+        loop {
+            match err.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let _ = out.write_all(&buf[..n]);
+                    kept.extend_from_slice(&buf[..n]);
+                    let max = MAX_MESSAGE as usize;
+                    if kept.len() > max {
+                        kept.drain(..kept.len() - max);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
         }
-    } else {
-        None
-    };
-    let status = Command::new(&real).args(&args).status();
-    drop(grant);
-    drop(lock);
-    match status {
-        Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+    }
+    let status = child.wait()?;
+    Ok((status, String::from_utf8_lossy(&kept).into_owned()))
+}
+
+/// The daemon refused a checkout the runtime owner did not trigger: clone it in the task's own
+/// environment instead (`crate::checkout_fallback`). Prints the path like the real CLI.
+fn clone_fallback(args: &[String], url: &str, task: &str, env: &EnvMap) -> i32 {
+    use crate::checkout_fallback as fb;
+    eprintln!(
+        "multica (fleet-agent): {}=on: cloning {url} with this agent's own git credential",
+        fb::SWITCH
+    );
+    let cwd = match std::env::current_dir() {
+        Ok(d) => d,
         Err(e) => {
-            eprintln!("multica (fleet-agent): cannot run {}: {e}", real.display());
-            std::process::exit(127);
+            eprintln!("multica (fleet-agent): clone fallback: working directory: {e}");
+            return 1;
+        }
+    };
+    let agent = env.get("MULTICA_AGENT_NAME").cloned().unwrap_or_default();
+    let branch = fb::branch_name(&agent, task);
+    match fb::checkout(env, &cwd, url, &fb::parse_options(args), &branch) {
+        Ok(c) => {
+            println!("{}", c.path.display());
+            match (&c.branch, c.kept) {
+                (Some(b), _) => eprintln!(
+                    "Checked out {url} → {} (branch: {b}, clone fallback)",
+                    c.path.display()
+                ),
+                (None, _) => eprintln!(
+                    "Kept existing checkout of {url} at {} (fetched, clone fallback)",
+                    c.path.display()
+                ),
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("multica (fleet-agent): clone fallback failed: {e}");
+            1
         }
     }
 }

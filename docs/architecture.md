@@ -257,6 +257,35 @@ Limits, accepted:
 
 `FLEET_GIT_GRANT=off` (pod env) turns all of it off: no wrapper, no helper, no binds.
 
+### Clone fallback for shared agents (`AGENT_GIT_CLONE_FALLBACK`)
+
+The stock daemon lends the machine's own git credentials only to runs the **runtime owner**
+triggered. For a repository that is not connected to the workspace GitHub App, a run of a shared
+agent started by another member fails with `git checkout blocked: ... not triggered by the local
+runtime owner`. On a fleet machine every run of an agent uses its **owner's** agent profiles,
+whoever triggers it (`env-profile` picks them by `MULTICA_AGENT_ID`), so the credential in the task
+environment is already the owner's choice for that agent.
+
+With the agent profile variable `AGENT_GIT_CLONE_FALLBACK=on` (off by default;
+`crates/fleet-agent/src/checkout_fallback.rs`) the `fleet-agent multica-cli` wrapper answers
+exactly that refusal by cloning the repository itself, in the task environment, with what the
+task's git credential helpers return (e.g. `GH_TOKEN`/`GITEA_TOKEN` from a profile):
+
+- Target like the daemon's: the enclosing checkout of the same remote, else `<cwd>/<repo name>`;
+  branch `agent/<agent name>/<last 12 hex digits of the task id>` from the remote default branch or
+  `--ref` (remote branch, tag, commit). The path goes to stdout, as with the real CLI, so the
+  project repositories step before a task uses the fallback too.
+- An existing checkout of the same remote is only fetched, never reset (`--fresh` is ignored with a
+  warning); a directory of that name that is not such a checkout is an error. A failed clone leaves
+  nothing behind.
+- Not covered: no shared bare cache (a plain clone per workdir), no sparse checkout, http(s) URLs
+  only. Any other daemon error is passed through unchanged.
+
+The daemon's check is not touched; the fallback only uses the agent's own credential. Everyone the
+agent is shared with can make it clone and push with that credential (as with any credential in an
+agent profile), so give such an agent a token limited to the repositories it should reach, not a
+personal token.
+
 ### Session handoff between agents and machines
 
 Multica resumes a session (and reuses the workdir) only for the same agent on the same issue and
