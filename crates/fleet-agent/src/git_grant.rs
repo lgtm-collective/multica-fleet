@@ -24,8 +24,9 @@
 //! `XDG_RUNTIME_DIR` default `/run/agent`), `FLEET_GIT_GRANT_LOCK_TIMEOUT` (seconds, default 120),
 //! `FLEET_MULTICA_CLI_REAL` (the real CLI, set by `env-profile`).
 //!
-//! `AGENT_GIT_CLONE_FALLBACK=on` (agent profile): when the daemon refuses a checkout because the
-//! runtime owner did not trigger the run, clone it in the task instead (`crate::checkout_fallback`).
+//! Clone fallback (on by default, `AGENT_GIT_CLONE_FALLBACK=off` in the agent profile disables it):
+//! when the daemon refuses a checkout because the runtime owner did not trigger the run, clone it in
+//! the task instead (`crate::checkout_fallback`).
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -543,7 +544,8 @@ fn run_capturing_stderr(
 fn clone_fallback(args: &[String], url: &str, task: &str, env: &EnvMap) -> i32 {
     use crate::checkout_fallback as fb;
     eprintln!(
-        "multica (fleet-agent): {}=on: cloning {url} with this agent's own git credential",
+        "multica (fleet-agent): clone fallback: cloning {url} with this agent's own git credential \
+         ({}=off disables this)",
         fb::SWITCH
     );
     let cwd = match std::env::current_dir() {

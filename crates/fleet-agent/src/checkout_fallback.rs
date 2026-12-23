@@ -5,8 +5,8 @@
 //! App and the task was not triggered by the local runtime owner ("git checkout blocked: ... not
 //! triggered by the local runtime owner"). On a multica-fleet machine a shared agent always runs
 //! with its **owner's** agent profiles, whoever triggers it, so the git credential in the task
-//! environment is the one the owner configured for that agent. With `AGENT_GIT_CLONE_FALLBACK=on`
-//! (an agent profile variable, off by default) the `fleet-agent multica-cli` wrapper answers exactly
+//! environment is the one the owner configured for that agent. Unless the agent profile sets
+//! `AGENT_GIT_CLONE_FALLBACK=off` (on by default), the `fleet-agent multica-cli` wrapper answers exactly
 //! that refusal by cloning the repository itself, in the task environment, into the place the
 //! daemon would have used and on a branch named like the daemon's (`agent/<agent>/<task suffix>`).
 //!
@@ -25,15 +25,15 @@ use crate::project_repos::{origin_of, same_repo};
 
 /// The part of the daemon's refusal the wrapper reacts to.
 pub const REFUSAL: &str = "not triggered by the local runtime owner";
-/// Agent profile variable that turns the fallback on.
+/// Agent profile variable that turns the fallback off (`off`/`0`/`false`/`no`); on by default.
 pub const SWITCH: &str = "AGENT_GIT_CLONE_FALLBACK";
 
 pub fn enabled(env: &EnvMap) -> bool {
-    matches!(
+    !matches!(
         env.get(SWITCH)
             .map(|s| s.trim().to_ascii_lowercase())
             .as_deref(),
-        Some("on" | "1" | "true" | "yes")
+        Some("off" | "0" | "false" | "no")
     )
 }
 
@@ -274,15 +274,17 @@ mod tests {
     }
 
     #[test]
-    fn switch_is_opt_in() {
+    fn switch_is_on_by_default() {
         let mut e = EnvMap::new();
-        assert!(!enabled(&e));
-        for v in ["on", "1", "TRUE", " yes "] {
+        assert!(enabled(&e));
+        for v in ["on", "1", "TRUE", " yes ", ""] {
             e.insert(SWITCH.into(), v.into());
-            assert!(enabled(&e), "{v}");
+            assert!(enabled(&e), "{v:?}");
         }
-        e.insert(SWITCH.into(), "off".into());
-        assert!(!enabled(&e));
+        for v in ["off", "0", "FALSE", " no "] {
+            e.insert(SWITCH.into(), v.into());
+            assert!(!enabled(&e), "{v:?}");
+        }
     }
 
     #[test]

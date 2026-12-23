@@ -266,8 +266,9 @@ runtime owner`. On a fleet machine every run of an agent uses its **owner's** ag
 whoever triggers it (`env-profile` picks them by `MULTICA_AGENT_ID`), so the credential in the task
 environment is already the owner's choice for that agent.
 
-With the agent profile variable `AGENT_GIT_CLONE_FALLBACK=on` (off by default;
-`crates/fleet-agent/src/checkout_fallback.rs`) the `fleet-agent multica-cli` wrapper answers
+The clone fallback is **on by default**; the agent profile variable `AGENT_GIT_CLONE_FALLBACK=off`
+(also `0`/`false`/`no`) turns it off for that agent (`crates/fleet-agent/src/checkout_fallback.rs`).
+While it is on, the `fleet-agent multica-cli` wrapper answers
 exactly that refusal by cloning the repository itself, in the task environment, with what the
 task's git credential helpers return (e.g. `GH_TOKEN`/`GITEA_TOKEN` from a profile):
 
