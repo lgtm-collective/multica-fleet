@@ -500,6 +500,22 @@ The audit log has its own page (`/audit`, admins) with filters for action and ac
   period, blind mode, `WEBUI_PROTECT_WORKSPACES`, fresh scan right before each deletion);
   `.repos` is never touched. The machine log shows what was deleted, or a warning when nothing
   deletable was left.
+- **Automatic Docker prune**: on the same trigger, and also when Docker's data disk
+  (`/data/docker`, its own disk in the `split` layout) is below the threshold, `fleet-agent` first
+  removes everything in Docker that was not used for 5 days (`crates/fleet-agent/src/docker_gc.rs`),
+  then the workspace cleanup above re-checks the free space (images can be pulled again, workspace
+  data cannot). It does not stop when enough is free. Stopped containers whose last start / finish
+  is older than that (`docker rm`, their volumes are kept); images no remaining container uses and
+  whose last use is older (`docker rmi` per tag, never `-f`); build cache
+  (`docker builder prune --filter until=120h`, BuildKit's last use); unused networks
+  (`docker network prune --filter until=120h`). Volumes are never removed automatically. Docker's
+  `until` filter for images would compare the creation time, so `fleet-agent` keeps the last use
+  itself: every 5 minutes it records the images of running containers, and images it has not seen
+  before as first seen now, in `/data/.fleet-agent/docker-images.json` (`FLEET_AGENT_DOCKER_LEDGER`).
+  A fresh pull, and right after the rollout every existing image, is therefore kept for the full 5
+  days. At most one automatic Docker prune per hour; skipped when the daemon is not reachable or
+  `DIND_MODE` is `off` / `external`. The machine log lists what was removed and the free share of
+  the Docker disk afterwards.
 - **Free space**: "Docker prune" (`docker system prune -f [-a] [--volumes] --filter until=<h>h`) and
   "Nix garbage collection" (`nix-collect-garbage --delete-older-than <d>d`) via `POST /v1/maintenance`
   (closed set of actions, numeric parameters only). Both write audit events

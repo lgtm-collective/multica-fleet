@@ -7,8 +7,10 @@
 //! | `POST /v1/maintenance` | `{"action":"docker-prune"\|"nix-gc", ...}`: run the cleanup, return its output |
 //!
 //! [`spawn_auto_clean`] is always on: whenever a new task directory appears (a task starts) and
-//! less than the minimum share of the workspaces disk is free, it deletes the least recently used
-//! idle workspace data until enough is free ([`workspaces::free_up`]).
+//! less than the minimum share of the workspaces disk (or of Docker's data disk) is free, it first
+//! removes Docker data unused for days ([`docker_gc`], does not stop early, unless turned off),
+//! then deletes the least recently used idle workspace data until enough is free
+//! ([`workspaces::free_up`]).
 //!
 //! Listing and deleting go through [`crate::workspaces`] (never deletes anything that is or looks
 //! in use). Docker and Nix commands are built here from a closed set of actions and validated
@@ -25,7 +27,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{AgentState, workspaces};
+use crate::{AgentState, docker_gc, workspaces};
 
 /// Deleting a big workspace can take a while.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -162,9 +164,16 @@ pub async fn delete(State(st): State<Arc<AgentState>>, Json(body): Json<Value>) 
     }
 }
 
-/// Watches the workspaces root for new task directories (every `every`); when one appears and
-/// less than `min_free` (share) of its file system is free, runs [`workspaces::free_up`].
-pub fn spawn_auto_clean(st: Arc<AgentState>, every: Duration, min_free: f64) {
+/// Watches the workspaces root for new task directories (every `every`). When one appears and
+/// less than `min_free` (share) of the workspaces disk or of Docker's data disk is free, it first
+/// runs the Docker prune (`gc`, at most once per [`docker_gc::COOLDOWN`]; images can be pulled
+/// again, workspace data cannot), then [`workspaces::free_up`] if the workspaces disk is still short.
+pub fn spawn_auto_clean(
+    st: Arc<AgentState>,
+    every: Duration,
+    min_free: f64,
+    gc: Option<Arc<docker_gc::Gc>>,
+) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -172,8 +181,13 @@ pub fn spawn_auto_clean(st: Arc<AgentState>, every: Duration, min_free: f64) {
         loop {
             tick.tick().await;
             let root = st.workspaces.root.clone();
-            let Ok((dirs, free)) = tokio::task::spawn_blocking(move || {
-                (workspaces::task_dirs(&root), workspaces::free_share(&root))
+            let docker_root = gc.as_ref().map(|g| g.data_root.clone());
+            let Ok((dirs, free, docker_free)) = tokio::task::spawn_blocking(move || {
+                (
+                    workspaces::task_dirs(&root),
+                    workspaces::free_share(&root),
+                    docker_root.and_then(|d| workspaces::free_share(&d)),
+                )
             })
             .await
             else {
@@ -181,11 +195,20 @@ pub fn spawn_auto_clean(st: Arc<AgentState>, every: Duration, min_free: f64) {
             };
             let started = known.as_ref().map(|k| dirs.difference(k).count());
             known = Some(dirs);
-            if started.unwrap_or(0) == 0 || free.is_none_or(|f| f >= min_free) {
+            if started.unwrap_or(0) == 0 {
+                continue;
+            }
+            let low = |f: Option<f64>| f.is_some_and(|f| f < min_free);
+            let mut free = free;
+            if let Some(gc) = gc.as_ref().filter(|_| low(free) || low(docker_free)) {
+                docker_prune(gc, free, docker_free, min_free).await;
+                free = workspaces::free_share(&st.workspaces.root);
+            }
+            if !low(free) {
                 continue;
             }
             tracing::info!(
-                free_percent = (free.unwrap_or(0.0) * 1000.0).round() / 10.0,
+                free_percent = percent(free.unwrap_or(0.0)),
                 min_percent = min_free * 100.0,
                 "task started with little free disk space, deleting the oldest idle workspace data"
             );
@@ -217,18 +240,60 @@ pub fn spawn_auto_clean(st: Arc<AgentState>, every: Duration, min_free: f64) {
             if after < min_free {
                 tracing::warn!(
                     ?deleted,
-                    free_percent_after = (after * 1000.0).round() / 10.0,
+                    free_percent_after = percent(after),
                     "nothing more deletable, disk still short of free space"
                 );
             } else {
                 tracing::info!(
                     ?deleted,
-                    free_percent_after = (after * 1000.0).round() / 10.0,
+                    free_percent_after = percent(after),
                     "freed disk space"
                 );
             }
         }
     });
+}
+
+fn percent(share: f64) -> f64 {
+    (share * 1000.0).round() / 10.0
+}
+
+/// One automatic Docker prune (skipped within the cooldown or while the daemon is unreachable).
+async fn docker_prune(
+    gc: &docker_gc::Gc,
+    free: Option<f64>,
+    docker_free: Option<f64>,
+    min_free: f64,
+) {
+    if !gc.available().await {
+        tracing::debug!("Docker not reachable, no automatic Docker prune");
+        return;
+    }
+    if !gc.take_turn() {
+        tracing::debug!("automatic Docker prune ran less than an hour ago");
+        return;
+    }
+    tracing::info!(
+        free_percent = free.map(percent),
+        docker_free_percent = docker_free.map(percent),
+        min_percent = min_free * 100.0,
+        unused_days = gc.unused / 86400.0,
+        "task started with little free disk space, removing Docker data unused for days"
+    );
+    match gc.prune(crate::clock::now()).await {
+        Ok(v) => {
+            let after = workspaces::free_share(&gc.data_root);
+            let failed = v["failed"].as_array().map_or(0, Vec::len);
+            if failed > 0 {
+                tracing::warn!(removed = %v["removed"], failed = %v["failed"], reclaimed = %v["reclaimed"],
+                    docker_free_percent_after = after.map(percent), "Docker prune partly failed");
+            } else {
+                tracing::info!(removed = %v["removed"], reclaimed = %v["reclaimed"],
+                    docker_free_percent_after = after.map(percent), "Docker prune done");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "automatic Docker prune failed"),
+    }
 }
 
 /// Last lines of command output (docker prune prints one line per removed object).

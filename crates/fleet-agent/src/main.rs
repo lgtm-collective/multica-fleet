@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleet_agent::{AgentState, router, stats, sync, tasks, terminal, usage, workspaces};
+use fleet_agent::{AgentState, docker_gc, router, stats, sync, tasks, terminal, usage, workspaces};
 use tracing_subscriber::EnvFilter;
 
 /// Environment: `FLEET_AGENT_TOKEN` or `FLEET_AGENT_TOKEN_FILE` (required),
@@ -13,7 +13,11 @@ use tracing_subscriber::EnvFilter;
 /// `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_CLAUDE_PROBE_URL` (default `off`) /
 /// `FLEET_AGENT_CLAUDE_PROBE_MODEL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables one),
 /// `FLEET_AGENT_MIN_FREE_PERCENT` (automatic workspace cleanup at task start below this share of
-/// free space on the workspaces disk, default 25, always on: 1–90), `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5), `FLEET_AGENT_STATS_HISTORY` (kept
+/// free space on the workspaces disk or Docker's data disk, default 25, always on: 1–90),
+/// `FLEET_AGENT_DOCKER_UNUSED_DAYS` (at that cleanup, first remove Docker containers / images /
+/// build cache / networks unused for this many days, default 5, 0 = off; also off with
+/// `DIND_MODE=off|external`), `DIND_DATA_ROOT` (Docker's data root, default `/data/docker`),
+/// `FLEET_AGENT_DOCKER_LEDGER` (image last-use file, default `/data/.fleet-agent/docker-images.json`), `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5), `FLEET_AGENT_STATS_HISTORY` (kept
 /// samples, default 180; 0 = no sampling), `FLEET_AGENT_CONTEXT_SECONDS` (context window history
 /// interval of running tasks, default 10; 0 = only on request), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (default 5; 0 =
 /// off), `AGENT_PROFILES_DIR`, `AGENT_SUBSCRIPTIONS_DIR`, and the web UI's `WEBUI_*` workspace
@@ -201,11 +205,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("FLEET_AGENT_MIN_FREE_PERCENT={v:?}: {e}"))?,
         None => 25.0,
     };
+    let unused_days: u32 = match env("FLEET_AGENT_DOCKER_UNUSED_DAYS") {
+        Some(v) => v
+            .trim()
+            .parse()
+            .map_err(|e| format!("FLEET_AGENT_DOCKER_UNUSED_DAYS={v:?}: {e}"))?,
+        None => 5,
+    };
+    // `external`: a sidecar daemon whose data is not on this machine's disks
+    let docker_here = !matches!(env("DIND_MODE").as_deref(), Some("off" | "external"));
+    let gc = (unused_days > 0 && docker_here).then(|| {
+        let gc = Arc::new(docker_gc::Gc::new(
+            "docker".into(),
+            unused_days.min(365),
+            env("DIND_DATA_ROOT")
+                .unwrap_or_else(|| docker_gc::DEFAULT_DATA_ROOT.into())
+                .into(),
+            env("FLEET_AGENT_DOCKER_LEDGER")
+                .unwrap_or_else(|| docker_gc::DEFAULT_LEDGER.into())
+                .into(),
+        ));
+        docker_gc::spawn_observer(gc.clone());
+        gc
+    });
     let state = Arc::new(state);
     fleet_agent::maintenance::spawn_auto_clean(
         state.clone(),
         Duration::from_secs(10),
         min_free.clamp(1.0, 90.0) / 100.0,
+        gc,
     );
     if state.stats.is_some() && context_secs > 0.0 {
         tasks::spawn_context_loop(
