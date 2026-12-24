@@ -983,7 +983,7 @@ spec:
             Some("alice · web")
         );
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("4"));
-        assert_eq!(env_of(&o, "FLEET_AGENT_MIN_FREE_PERCENT"), Some("25"));
+        assert_eq!(env_of(&o, "FLEET_AGENT_MIN_FREE_PERCENT"), Some("33"));
         assert_eq!(env_of(&o, "FLEET_AGENT_DOCKER_UNUSED_DAYS"), Some("5"));
         assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("336h"));
         assert_eq!(

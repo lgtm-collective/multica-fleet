@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(r.runtime_class, "kata-qemu");
         assert_eq!(r.env, ["A"]);
         assert_eq!(r.max_concurrent_tasks, 4);
-        assert_eq!(r.min_free_disk_percent, 25);
+        assert_eq!(r.min_free_disk_percent, 33);
         assert!(r.storage.contains("data 100Gi"), "{}", r.storage);
         assert_eq!(r.placement, ["gpu=true", "1 toleration(s)"]);
         assert_eq!(r.egress, ["gateway", "git"]);

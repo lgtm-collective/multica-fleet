@@ -57,7 +57,7 @@ pub struct MachineProfileSpec {
     pub max_concurrent_tasks: Option<u32>,
     /// Automatic workspace cleanup: when a task starts and less than this share (percent, 1–90)
     /// of the workspaces disk is free, idle workspaces are deleted until it is free again. Always
-    /// on; empty: `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (25).
+    /// on; empty: `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (33).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_free_disk_percent: Option<u32>,
     /// Automatic Docker prune at that cleanup: containers, images, build cache and networks not
@@ -690,7 +690,7 @@ mod tests {
         assert!(validate(&p("image: i\nminFreeDiskPercent: 40"), &cfg).is_ok());
         assert!(validate(&p("image: i\nminFreeDiskPercent: 0"), &cfg).is_err());
         assert!(validate(&p("image: i\nminFreeDiskPercent: 91"), &cfg).is_err());
-        assert_eq!(effective(&p("image: i"), &cfg).min_free_disk_percent, 25);
+        assert_eq!(effective(&p("image: i"), &cfg).min_free_disk_percent, 33);
         assert_eq!(
             effective(&p("image: i\nminFreeDiskPercent: 40"), &cfg).min_free_disk_percent,
             40

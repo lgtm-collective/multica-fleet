@@ -99,7 +99,7 @@ pub struct Config {
     pub default_max_machines_per_user: u32,
     pub default_max_concurrent_tasks: u32,
     /// Free share of the workspaces disk (percent, 1–90) below which a machine's fleet-agent
-    /// deletes idle workspaces when a task starts (`FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`, 25).
+    /// deletes idle workspaces when a task starts (`FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`, 33).
     pub default_min_free_disk_percent: u32,
     /// At that cleanup, Docker data unused for this many days is removed first (0 = off, up to 365;
     /// `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS`, 5).
@@ -328,7 +328,7 @@ impl Config {
             default_max_concurrent_tasks: r.u32("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", 4)?,
             default_min_free_disk_percent: {
                 let var = "FLEET_DEFAULT_MIN_FREE_DISK_PERCENT";
-                let n = r.u32(var, 25)?;
+                let n = r.u32(var, 33)?;
                 if !crate::profile::MIN_FREE_DISK_PERCENT.contains(&n) {
                     return Err(ConfigError::Invalid {
                         var,
@@ -853,7 +853,7 @@ mod tests {
         assert_eq!(c.machine_kata_runtime_classes, ["kata-qemu"]);
         assert_eq!(c.default_max_machines_per_user, 3);
         assert_eq!(c.default_max_concurrent_tasks, 4);
-        assert_eq!(c.default_min_free_disk_percent, 25);
+        assert_eq!(c.default_min_free_disk_percent, 33);
         assert_eq!(c.default_docker_prune_unused_days, 5);
         assert_eq!(
             (

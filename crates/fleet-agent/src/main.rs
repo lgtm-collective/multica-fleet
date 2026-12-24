@@ -13,7 +13,7 @@ use tracing_subscriber::EnvFilter;
 /// `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_CLAUDE_PROBE_URL` (default `off`) /
 /// `FLEET_AGENT_CLAUDE_PROBE_MODEL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables one),
 /// `FLEET_AGENT_MIN_FREE_PERCENT` (automatic workspace cleanup at task start below this share of
-/// free space on the workspaces disk or Docker's data disk, default 25, always on: 1–90),
+/// free space on the workspaces disk or Docker's data disk, default 33, always on: 1–90),
 /// `FLEET_AGENT_DOCKER_UNUSED_DAYS` (at that cleanup, first remove Docker containers / images /
 /// build cache / networks unused for this many days, default 5, 0 = off; also off with
 /// `DIND_MODE=off|external`), `DIND_DATA_ROOT` (Docker's data root, default `/data/docker`),
@@ -203,7 +203,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .trim_end_matches('%')
             .parse()
             .map_err(|e| format!("FLEET_AGENT_MIN_FREE_PERCENT={v:?}: {e}"))?,
-        None => 25.0,
+        None => 33.0,
     };
     let unused_days: u32 = match env("FLEET_AGENT_DOCKER_UNUSED_DAYS") {
         Some(v) => v

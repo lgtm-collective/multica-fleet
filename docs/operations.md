@@ -31,7 +31,7 @@ operation:
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
 | `machine.maxMachinesPerUser` | machine (`count/statefulsets.apps`) quota per account and the portal's machine limit; `limits.cpu`/`limits.memory` are this × (`machine.maximums` + 1 CPU / 2 GiB pod overhead + `backup.quotaHeadroom` while backups are on) |
-| `machine.minFreeDiskPercent` | `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (25, 1–90): automatic workspace cleanup, always on. When a task starts and less than this share of the machine's workspaces disk is free, `fleet-agent` deletes idle workspaces until it is free again. A profile's `minFreeDiskPercent` overrides it; the controller passes the value to the machine as `FLEET_AGENT_MIN_FREE_PERCENT` |
+| `machine.minFreeDiskPercent` | `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (33, 1–90): automatic workspace cleanup, always on. When a task starts and less than this share of the machine's workspaces disk is free, `fleet-agent` deletes idle workspaces until it is free again. A profile's `minFreeDiskPercent` overrides it; the controller passes the value to the machine as `FLEET_AGENT_MIN_FREE_PERCENT` |
 | `machine.dockerPruneUnusedDays` | `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS` (5, 0–365, 0 = off): automatic Docker prune. At the cleanup above (and also when Docker's data disk is below the threshold), `fleet-agent` first removes Docker containers, images, build cache and networks not used for this many days, never volumes, and does not stop early ([portal.md](portal.md), automatic Docker prune). A profile's `dockerPruneUnusedDays` overrides it; the controller passes the value as `FLEET_AGENT_DOCKER_UNUSED_DAYS` |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
@@ -171,7 +171,7 @@ spec:
   image: ghcr.io/lgtm-collective/multica-fleet-machine:main
   docker: {enabled: true}
   maxConcurrentTasks: 4
-  minFreeDiskPercent: 25               # empty: machine.minFreeDiskPercent
+  minFreeDiskPercent: 33               # empty: machine.minFreeDiskPercent
   dockerPruneUnusedDays: 5             # empty: machine.dockerPruneUnusedDays; 0 = off
   resources: {cpuLimit: "8", memoryLimit: 16Gi}
   storage: {data: 100Gi}
