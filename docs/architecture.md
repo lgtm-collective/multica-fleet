@@ -175,6 +175,20 @@ provider contributes its generated `shared_<name>` profile (its Secret-reference
 not only free ones) and, for Pi/OMP, all allowed `shared_*` profiles and any `$VAR` key placeholders
 present in the pod env (the portal hides those shared-provider models unless that provider is picked).
 
+A task whose agent has no entry in the agents map yet waits for it before anything is applied
+(HOME-122): the portal creates the agent in Multica first and the machine only sees its entry when the
+kubelet refreshes the mounted Secret (up to about a minute), so without the wait the first tasks of a
+new agent started silently without their settings (Pi with a shared provider: `No API key found`).
+The wait applies only to tasks (`MULTICA_TASK_ID` set, not to version/model probes) when the profiles
+directory exists; it re-reads `agents.map` every 250 ms for at most `AGENT_PROFILES_WAIT_SECONDS`
+(default 90) and logs `agent-env-profile: agent <id> is not in …/agents.map yet`. The portal stores an
+entry for every agent it saves, an explicit empty one (`{"subscription": "", "profiles": []}`) when it
+uses nothing, so those never wait. For agents without an entry (created outside the portal, or saved
+before HOME-122) the timeout logs a warning and leaves a marker
+`/data/.fleet-agent/agents-without-entry/<agent id>` (`AGENT_PROFILES_WAIT_STATE`), so their later
+tasks on that machine start at once. Edits of an existing agent still reach the machine with the
+kubelet's delay (its old entry exists, so nothing waits).
+
 ### Project repositories before a task
 
 Before the task CLI starts, `fleet-agent env-profile` (`crates/fleet-agent/src/project_repos.rs`)

@@ -553,8 +553,9 @@ async fn agents_on_own_machines() {
         maps[1]["ag-4"],
         json!({"subscription": "claude_max", "profiles": ["user-docs"]})
     );
-    // ag-1 saved without anything: its entry (the only one) is gone
-    assert!(maps[2].is_null(), "{}", maps[2]);
+    // ag-1 saved without anything keeps an explicit empty entry, so the machine does not wait for
+    // one (HOME-122)
+    assert_eq!(maps[2]["ag-1"], json!({"subscription": "", "profiles": []}));
 
     // shared providers are refused for non-Pi CLIs, both on save and in the model picker
     let (_, loc, _) = call(

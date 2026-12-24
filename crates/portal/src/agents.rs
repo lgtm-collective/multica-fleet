@@ -206,7 +206,25 @@ pub fn set_auto_compact_threshold(
     Ok(())
 }
 
-/// Sets (or with `None` removes) one dedicated key of an agent's map entry, dropping empty entries.
+/// Placeholder agent id the forms validate their fields against (removed by [`forget_validated`]).
+const VALIDATED: &str = "__validated__";
+
+/// Removes the validation placeholder entry (and an agents map left empty by it).
+fn forget_validated(stored: &mut BTreeMap<String, Value>) {
+    if let Some(obj) = stored
+        .get_mut(crate::secrets::AGENTS_ENTRY)
+        .and_then(Value::as_object_mut)
+    {
+        obj.remove(VALIDATED);
+        if obj.is_empty() {
+            stored.remove(crate::secrets::AGENTS_ENTRY);
+        }
+    }
+}
+
+/// Sets (or with `None` removes) one dedicated key of an agent's map entry. The entry itself stays,
+/// even when empty: the machine waits for a task's entry to appear (HOME-122), so every agent the
+/// portal saved keeps one.
 fn set_agent_field(
     stored: &mut BTreeMap<String, Value>,
     agent: &str,
@@ -231,9 +249,6 @@ fn set_agent_field(
         None => {
             if let Some(entry) = obj.get_mut(agent).and_then(Value::as_object_mut) {
                 entry.remove(key);
-                if entry.is_empty() {
-                    obj.remove(agent);
-                }
             }
         }
     }
@@ -242,8 +257,8 @@ fn set_agent_field(
     }
 }
 
-/// Sets an agent's entry in the agents map (an agent with none of subscription, shared provider
-/// or profiles is removed from it).
+/// Sets an agent's entry in the agents map. An agent with none of subscription, shared provider or
+/// profiles keeps an explicit empty entry, so its tasks do not wait for one (HOME-122).
 pub fn set_assignment(
     stored: &mut BTreeMap<String, Value>,
     agent: &str,
@@ -259,21 +274,12 @@ pub fn set_assignment(
     }
     let obj = map.as_object_mut().expect("object");
     let mut entry = assignment_entry(subscription, shared, profiles);
-    let mut dedicated = false;
     for key in DEDICATED_AGENT_KEYS {
         if let Some(v) = obj.get(agent).and_then(|e| e.get(key)) {
             entry[key] = v.clone();
-            dedicated = true;
         }
     }
-    if subscription.is_empty() && shared.is_empty() && profiles.is_empty() && !dedicated {
-        obj.remove(agent);
-    } else {
-        obj.insert(agent.to_string(), entry);
-    }
-    if obj.is_empty() {
-        stored.remove(crate::secrets::AGENTS_ENTRY);
-    }
+    obj.insert(agent.to_string(), entry);
 }
 
 /// Skill sets an agent gets: the skill sets of its profiles, in order and without duplicates.
@@ -1751,25 +1757,15 @@ async fn create(
     let guard = crate::secrets::lock_profiles_write().await;
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
-    if let Err(e) =
-        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens).and_then(
-            |()| {
-                set_auto_compact_threshold(&mut stored, "__validated__", &f.auto_compact_threshold)
-            },
-        )
+    if let Err(e) = set_handoff_threshold(&mut stored, VALIDATED, &f.handoff_direct_max_tokens)
+        .and_then(|()| {
+            set_auto_compact_threshold(&mut stored, VALIDATED, &f.auto_compact_threshold)
+        })
     {
         // validate without leaving a placeholder entry
         return Ok(back(&f.ws, Some(&e)));
     }
-    if let Some(obj) = stored
-        .get_mut(crate::secrets::AGENTS_ENTRY)
-        .and_then(Value::as_object_mut)
-    {
-        obj.remove("__validated__");
-        if obj.is_empty() {
-            stored.remove(crate::secrets::AGENTS_ENTRY);
-        }
-    }
+    forget_validated(&mut stored);
     let view = crate::shared_agent_profiles::for_agents(
         &stored,
         &crate::shared_agent_profiles::all(&st).await?,
@@ -1781,10 +1777,10 @@ async fn create(
         &crate::groups::all_shared(&st).await?,
         &user.groups,
     );
-    if let Err(e) = set_group(&mut stored, "__validated__", &f.group, &user_groups) {
+    if let Err(e) = set_group(&mut stored, VALIDATED, &f.group, &user_groups) {
         return Ok(back(&f.ws, Some(&e)));
     }
-    set_agent_field(&mut stored, "__validated__", "group", None);
+    forget_validated(&mut stored);
     let (subscription, shared) = split_choice(&f.subscription);
     let shared_provider = shared_resource(&shared_all, &shared);
     if let Err(e) = checked_chain(
@@ -1895,31 +1891,21 @@ async fn update(
     let group = f.group.trim().to_string();
     // keep a group that is no longer offered as long as the user does not change it
     if group != previous_group || previous_group.is_empty() {
-        if let Err(e) = set_group(&mut stored, "__validated__", &group, &user_groups) {
+        if let Err(e) = set_group(&mut stored, VALIDATED, &group, &user_groups) {
             return Ok(back(&f.ws, Some(&e)));
         }
-        set_agent_field(&mut stored, "__validated__", "group", None);
+        forget_validated(&mut stored);
     }
     let (subscription, shared, _) = assignment_of(&stored, &id);
     let shared_provider = shared_resource(&shared_all, &shared);
-    if let Err(e) =
-        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens).and_then(
-            |()| {
-                set_auto_compact_threshold(&mut stored, "__validated__", &f.auto_compact_threshold)
-            },
-        )
+    if let Err(e) = set_handoff_threshold(&mut stored, VALIDATED, &f.handoff_direct_max_tokens)
+        .and_then(|()| {
+            set_auto_compact_threshold(&mut stored, VALIDATED, &f.auto_compact_threshold)
+        })
     {
         return Ok(back(&f.ws, Some(&e)));
     }
-    if let Some(obj) = stored
-        .get_mut(crate::secrets::AGENTS_ENTRY)
-        .and_then(Value::as_object_mut)
-    {
-        obj.remove("__validated__");
-        if obj.is_empty() {
-            stored.remove(crate::secrets::AGENTS_ENTRY);
-        }
-    }
+    forget_validated(&mut stored);
     let picked = match checked_chain(
         &view,
         ChainInput {
@@ -2848,7 +2834,7 @@ mod tests {
             clash.contains("CLAUDE_CODE_OAUTH_TOKEN (subscription max ≠ gh)"),
             "{clash}"
         );
-        // the agents map: one entry per agent, removed when it uses nothing
+        // the agents map: one entry per agent, an explicit empty one when it uses nothing
         let mut st = stored.clone();
         set_assignment(&mut st, "ag-1", "claude_max", "", &["docs".into()]);
         assert_eq!(
@@ -2869,7 +2855,10 @@ mod tests {
             "the map is not a profile"
         );
         set_assignment(&mut st, "ag-1", "", "", &[]);
-        assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
+        assert_eq!(
+            st[crate::secrets::AGENTS_ENTRY]["ag-1"],
+            json!({"subscription": "", "profiles": []})
+        );
         // skill sets come from the agent's profiles, merged without duplicates
         st.insert(
             "p1".into(),
@@ -3056,7 +3045,11 @@ models:
         );
         set_assignment(&mut st, "ag-1", "", "", &[]);
         assert_eq!(assignment_of(&st, "ag-1").1, "");
-        assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
+        assert!(
+            st[crate::secrets::AGENTS_ENTRY]["ag-1"]
+                .get("shared")
+                .is_none()
+        );
         // discovered models are filtered by provider and bare ids get provider/ prefix
         let discovered = vec![
             ModelEntry {
@@ -3244,7 +3237,7 @@ models:
         assert_eq!(auto_compact_threshold_of(&st, "ag-2"), "");
         set_auto_compact_threshold(&mut st, "ag-3", "90%").unwrap();
         set_auto_compact_threshold(&mut st, "ag-3", "").unwrap();
-        assert!(st[crate::secrets::AGENTS_ENTRY].get("ag-3").is_none());
+        assert_eq!(st[crate::secrets::AGENTS_ENTRY]["ag-3"], json!({}));
     }
 
     #[test]
@@ -3286,7 +3279,21 @@ models:
         set_group(&mut st, "ag-1", "", &opts).unwrap();
         assert_eq!(group_of(&st, "ag-1"), "");
         set_assignment(&mut st, "ag-1", "", "", &[]);
-        assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
+        assert!(
+            st[crate::secrets::AGENTS_ENTRY]["ag-1"]
+                .get("group")
+                .is_none()
+        );
+        // what `create` stores for an agent without any settings: an explicit entry (HOME-122)
+        let mut st = BTreeMap::new();
+        set_assignment(&mut st, "ag-5", "", "", &[]);
+        set_group(&mut st, "ag-5", "", &opts).unwrap();
+        set_handoff_threshold(&mut st, "ag-5", "").unwrap();
+        set_auto_compact_threshold(&mut st, "ag-5", "").unwrap();
+        assert_eq!(
+            st[crate::secrets::AGENTS_ENTRY]["ag-5"],
+            json!({"subscription": "", "profiles": []})
+        );
     }
 
     #[test]
@@ -3311,10 +3318,9 @@ models:
         set_handoff_threshold(&mut st, "ag-2", "120000").unwrap();
         assert_eq!(handoff_threshold_of(&st, "ag-2"), "120000");
         set_handoff_threshold(&mut st, "ag-2", "").unwrap();
-        assert!(
-            st[&crate::secrets::AGENTS_ENTRY.to_string()]
-                .get("ag-2")
-                .is_none()
+        assert_eq!(
+            st[&crate::secrets::AGENTS_ENTRY.to_string()]["ag-2"],
+            json!({})
         );
         // Legacy fallback chains in existing maps are dropped on the next assignment write.
         st.get_mut(crate::secrets::AGENTS_ENTRY).unwrap()["ag-1"]["fallbackAgents"] =
@@ -3329,6 +3335,14 @@ models:
         set_handoff_threshold(&mut only, "ag-3", "120000").unwrap();
         assert!(only.contains_key(crate::secrets::AGENTS_ENTRY));
         set_handoff_threshold(&mut only, "ag-3", "").unwrap();
-        assert!(!only.contains_key(crate::secrets::AGENTS_ENTRY));
+        assert_eq!(only[crate::secrets::AGENTS_ENTRY]["ag-3"], json!({}));
+        // the forms' validation placeholder is not stored
+        set_handoff_threshold(&mut only, VALIDATED, "1000").unwrap();
+        forget_validated(&mut only);
+        assert!(only[crate::secrets::AGENTS_ENTRY].get(VALIDATED).is_none());
+        let mut fresh = BTreeMap::new();
+        set_handoff_threshold(&mut fresh, VALIDATED, "1000").unwrap();
+        forget_validated(&mut fresh);
+        assert!(fresh.is_empty());
     }
 }

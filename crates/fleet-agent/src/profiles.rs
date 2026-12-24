@@ -427,6 +427,16 @@ fn agent_entry(agent_id: &str, directory: &str) -> Result<Option<Value>, String>
     Ok(data.as_object().and_then(|o| o.get(agent_id)).cloned())
 }
 
+/// Whether `agent_id` is a valid agent id (the agents map is keyed by them).
+pub fn agent_id_ok(agent_id: &str) -> bool {
+    AGENT_ID.is_match(agent_id)
+}
+
+/// Whether the agents map lists the agent (an entry, even an empty one; `false`: no map or no entry).
+pub fn agent_listed(agent_id: &str, directory: &str) -> Result<bool, String> {
+    Ok(agent_entry(agent_id, directory)?.is_some())
+}
+
 /// Dedicated per-agent direct-handoff threshold (tokens) from the agents map.
 pub fn agent_handoff_direct_max_tokens(
     agent_id: &str,

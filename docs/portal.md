@@ -147,12 +147,15 @@ controller resolves them like the others and does not hand the map to the machin
 Which agent uses which subscription, shared provider and profiles is stored by the portal in the
 **agents map**: key `agents.map` of the same Secret, `{"<Multica agent id>": {"subscription": "claude_max",
 "shared": "gateway", "profiles": ["a", "b"]}}` (subscription is the subscription id `<cli>_<name>`;
-subscription and shared are mutually exclusive and the keys are omitted when unused), copied
+subscription and shared are mutually exclusive and `shared` is omitted when unused; an agent with
+no settings keeps an explicit `{"subscription": "", "profiles": []}` entry, deleting it removes the entry), copied
 unchanged by the controller and mounted next to the
 profiles. Nothing is written into the agent's custom env. Per task, the machine-side shim looks up the
 task's `MULTICA_AGENT_ID` (set by the Multica daemon for every task) in the map and applies
 `shared_<provider>`, then `sub_<cli>_<name>`, then the profiles, in order. The machine reads
-the mounted Secret, so a change reaches running machines within about a minute without a restart. The portal refuses to save an agent whose profiles set one variable to different values.
+the mounted Secret, so a change reaches running machines within about a minute without a restart. A task
+of a newly created agent whose entry has not reached the machine yet waits for it (at most 90 s,
+see `architecture.md` → Agent profiles and the sandbox), so a new agent can be used right away. The portal refuses to save an agent whose profiles set one variable to different values.
 The dialog checks this live in the browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
 reach the browser) and the server checks again on save.
 

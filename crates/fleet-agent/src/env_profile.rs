@@ -12,6 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
@@ -60,6 +61,75 @@ pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// How long a task waits for its agent's agents map entry (`AGENT_PROFILES_WAIT_SECONDS`).
+const ENTRY_WAIT_SECONDS: u64 = 90;
+const ENTRY_WAIT_POLL: Duration = Duration::from_millis(250);
+/// Agents whose wait already timed out on this machine (`AGENT_PROFILES_WAIT_STATE`).
+const ENTRY_WAIT_STATE: &str = "/data/.fleet-agent/agents-without-entry";
+
+fn env_or<'a>(env: &'a EnvMap, key: &str, default: &'a str) -> &'a str {
+    env.get(key)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(default)
+}
+
+/// A task of an agent the agents map does not list yet waits for its entry (HOME-122).
+///
+/// The portal creates an agent in Multica first and then stores its entry; the machine sees the
+/// entry only when the kubelet refreshes the mounted Secret (up to about a minute). Without the
+/// wait such a task would start silently without its subscription, shared provider and profiles.
+/// Agents the portal saved have an entry (an empty one when they use nothing), so only agents
+/// created outside the portal (or before it stored empty entries) can time out; that is
+/// remembered per agent so their later tasks start at once.
+fn wait_for_agent_entry(env: &EnvMap, agent_id: &str) {
+    let directory = profiles::declarative_dir(env);
+    if !profiles::agent_id_ok(agent_id) || !Path::new(&directory).is_dir() {
+        return;
+    }
+    // an unreadable map is reported by the chain lookup, not waited for
+    let listed = || profiles::agent_listed(agent_id, &directory).unwrap_or(true);
+    if listed() {
+        return;
+    }
+    let state = PathBuf::from(env_or(env, "AGENT_PROFILES_WAIT_STATE", ENTRY_WAIT_STATE));
+    let marker = state.join(agent_id);
+    if marker.exists() {
+        return;
+    }
+    let seconds = env
+        .get("AGENT_PROFILES_WAIT_SECONDS")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(ENTRY_WAIT_SECONDS);
+    info(&format!(
+        "agent {agent_id} is not in {directory}/agents.map yet (new agent?); waiting up to {seconds} s for the profiles Secret to refresh"
+    ));
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(seconds);
+    loop {
+        if listed() {
+            info(&format!(
+                "agents map entry of {agent_id} appeared after {:.1} s",
+                start.elapsed().as_secs_f64()
+            ));
+            return;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        std::thread::sleep(ENTRY_WAIT_POLL.min(deadline - now));
+    }
+    warn(&format!(
+        "agent {agent_id} has no entry in {directory}/agents.map after {seconds} s; starting \
+         without a subscription, shared provider or profiles. Later tasks of this agent on this \
+         machine do not wait (saving the agent in the portal stores its entry)"
+    ));
+    if let Err(e) = make_dirs(&state, 0o700).and_then(|()| std::fs::write(&marker, "")) {
+        warn(&format!("{}: {e}", marker.display()));
+    }
 }
 
 fn load_profiles(env: &EnvMap, task: bool) -> ProfileMap {
@@ -1102,6 +1172,9 @@ fn probe_profiles(profiles: &ProfileMap, cli: &str) -> Vec<String> {
 pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<String>, String> {
     let agent_id = env.get("MULTICA_AGENT_ID").cloned().unwrap_or_default();
     let task = env.get("MULTICA_TASK_ID").is_some_and(|s| !s.is_empty());
+    if task && !agent_id.is_empty() {
+        wait_for_agent_entry(env, &agent_id);
+    }
     let mut requested: Vec<String> = if agent_id.is_empty() {
         Vec::new()
     } else {
@@ -1567,5 +1640,87 @@ mod tests {
             apply(&mut e, cli, vec![]).unwrap();
             assert!(!e.contains_key(*var), "{cli} task");
         }
+    }
+
+    /// A dir with a shared Pi provider profile; `map` is written as agents.map unless `None`.
+    fn new_agent_dir(map: Option<&str>) -> (tempfile::TempDir, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        std::fs::write(
+            profiles.join("shared_gateway.json"),
+            r#"{"vars":{"FLEET_PI_GATEWAY_KEY":"sk-secret"},"mcp":{},"skillsets":[]}"#,
+        )
+        .unwrap();
+        if let Some(map) = map {
+            std::fs::write(profiles.join("agents.map"), map).unwrap();
+        }
+        let state = dir.path().join("state").to_str().unwrap().to_string();
+        (dir, profiles.to_str().unwrap().to_string(), state)
+    }
+
+    fn task_env(profiles: &str, state: &str, wait: &str) -> EnvMap {
+        env(&[
+            ("AGENT_PROFILES_DIR", profiles),
+            ("AGENT_PROFILES_WAIT_STATE", state),
+            ("AGENT_PROFILES_WAIT_SECONDS", wait),
+            ("MULTICA_AGENT_ID", "ag-new"),
+            ("MULTICA_TASK_ID", "t"),
+        ])
+    }
+
+    /// HOME-122: a task right after the agent was created waits until the refreshed Secret
+    /// lists the agent, whether the map only lacks the entry or does not exist yet.
+    #[test]
+    fn task_waits_for_new_agents_entry() {
+        for initial in [Some(r#"{"other":{"profiles":[]}}"#), None] {
+            let (_dir, profiles, state) = new_agent_dir(initial);
+            let map = Path::new(&profiles).join("agents.map");
+            let writer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                std::fs::write(&map, r#"{"ag-new":{"shared":"gateway","profiles":[]}}"#).unwrap();
+            });
+            let mut e = task_env(&profiles, &state, "30");
+            let start = Instant::now();
+            apply(&mut e, "pi", vec![]).unwrap();
+            writer.join().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(10), "{initial:?}");
+            assert_eq!(e["FLEET_PI_GATEWAY_KEY"], "sk-secret", "{initial:?}");
+            assert!(e["AGENT_SANDBOX_PASS_ENV"].contains("FLEET_PI_GATEWAY_KEY"));
+            assert!(!Path::new(&state).join("ag-new").exists());
+        }
+    }
+
+    /// An entry that never appears: the task continues after the timeout, and the agent's later
+    /// tasks on this machine do not wait again.
+    #[test]
+    fn wait_times_out_once_per_agent() {
+        let (_dir, profiles, state) = new_agent_dir(Some("{}"));
+        let mut e = task_env(&profiles, &state, "0");
+        apply(&mut e, "pi", vec![]).unwrap();
+        assert!(!e.contains_key("FLEET_PI_GATEWAY_KEY"));
+        assert!(Path::new(&state).join("ag-new").exists());
+        let mut e = task_env(&profiles, &state, "60");
+        let start = Instant::now();
+        apply(&mut e, "pi", vec![]).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// No wait for an explicit (empty) entry, for probes (no task) or without a profiles dir.
+    #[test]
+    fn no_wait_for_empty_entry_probe_or_missing_dir() {
+        let (dir, profiles, state) = new_agent_dir(Some(r#"{"ag-new":{}}"#));
+        let start = Instant::now();
+        let mut e = task_env(&profiles, &state, "60");
+        apply(&mut e, "pi", vec![]).unwrap();
+        std::fs::write(Path::new(&profiles).join("agents.map"), "{}").unwrap();
+        let mut e = task_env(&profiles, &state, "60");
+        e.remove("MULTICA_TASK_ID");
+        apply(&mut e, "pi", vec![]).unwrap();
+        let missing = dir.path().join("missing").to_str().unwrap().to_string();
+        let mut e = task_env(&missing, &state, "60");
+        apply(&mut e, "pi", vec![]).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(!Path::new(&state).exists());
     }
 }
