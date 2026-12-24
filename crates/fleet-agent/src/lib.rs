@@ -29,6 +29,7 @@ pub mod clock;
 pub mod cold_resume;
 pub mod compact;
 pub mod context;
+pub mod docker_gc;
 pub mod env_profile;
 pub mod files;
 pub mod git_grant;
