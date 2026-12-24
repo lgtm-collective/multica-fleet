@@ -306,6 +306,11 @@ pub fn desired_keeping(
             "FLEET_AGENT_MIN_FREE_PERCENT",
             eff.min_free_disk_percent.to_string(),
         ),
+        // automatic Docker prune at that cleanup (HOME-118), 0 = off
+        env(
+            "FLEET_AGENT_DOCKER_UNUSED_DAYS",
+            eff.docker_prune_unused_days.to_string(),
+        ),
         // fleet-agent terminal (P2c): login allow-list and idle timeout
         env("FLEET_LOGIN_COMMANDS", cfg.login_commands.join(",")),
         env(
@@ -979,6 +984,7 @@ spec:
         );
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("4"));
         assert_eq!(env_of(&o, "FLEET_AGENT_MIN_FREE_PERCENT"), Some("25"));
+        assert_eq!(env_of(&o, "FLEET_AGENT_DOCKER_UNUSED_DAYS"), Some("5"));
         assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("336h"));
         assert_eq!(
             env_of(&o, "AGENT_SANDBOX_HANDOFF_DIR"),
@@ -1522,7 +1528,7 @@ egress:
     fn paused_no_docker_and_overrides() {
         let m = machine("paused: true");
         let p = profile(
-            "image: img:1\ndocker: {enabled: false}\nsandbox: off\nenv: {A: b, DIND_MODE: x, AGENT_SANDBOX: off, FLEET_AGENT_MIN_FREE_PERCENT: '50'}\nclis: [claude, pi]\nmaxConcurrentTasks: 2\nminFreeDiskPercent: 10\nresources: {memoryLimit: 32Gi}\nstorage: {data: 200Gi}",
+            "image: img:1\ndocker: {enabled: false}\nsandbox: off\nenv: {A: b, DIND_MODE: x, AGENT_SANDBOX: off, FLEET_AGENT_MIN_FREE_PERCENT: '50'}\nclis: [claude, pi]\nmaxConcurrentTasks: 2\nminFreeDiskPercent: 10\ndockerPruneUnusedDays: 0\nresources: {memoryLimit: 32Gi}\nstorage: {data: 200Gi}",
         );
         let o = desired(
             &m,
@@ -1560,6 +1566,7 @@ egress:
         assert_eq!(env_of(&o, "FLEET_MACHINE_CLIS"), Some("claude,pi"));
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("2"));
         assert_eq!(env_of(&o, "FLEET_AGENT_MIN_FREE_PERCENT"), Some("10")); // the field wins over env
+        assert_eq!(env_of(&o, "FLEET_AGENT_DOCKER_UNUSED_DAYS"), Some("0"));
         assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("336h")); // limited to the installation's 14d
         assert_eq!(env_of(&o, "MULTICA_GC_ARTIFACT_TTL"), Some("1h"));
         assert_eq!(

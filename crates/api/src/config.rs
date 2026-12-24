@@ -101,6 +101,9 @@ pub struct Config {
     /// Free share of the workspaces disk (percent, 1–90) below which a machine's fleet-agent
     /// deletes idle workspaces when a task starts (`FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`, 25).
     pub default_min_free_disk_percent: u32,
+    /// At that cleanup, Docker data unused for this many days is removed first (0 = off, up to 365;
+    /// `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS`, 5).
+    pub default_docker_prune_unused_days: u32,
     pub default_machine_cpu_request: String,
     pub default_machine_cpu_limit: String,
     pub default_machine_memory_request: String,
@@ -331,6 +334,18 @@ impl Config {
                         var,
                         value: n.to_string(),
                         expected: "a percentage from 1 to 90",
+                    });
+                }
+                n
+            },
+            default_docker_prune_unused_days: {
+                let var = "FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS";
+                let n = r.u32(var, 5)?;
+                if !crate::profile::DOCKER_PRUNE_UNUSED_DAYS.contains(&n) {
+                    return Err(ConfigError::Invalid {
+                        var,
+                        value: n.to_string(),
+                        expected: "a number of days from 0 (off) to 365",
                     });
                 }
                 n
@@ -839,6 +854,7 @@ mod tests {
         assert_eq!(c.default_max_machines_per_user, 3);
         assert_eq!(c.default_max_concurrent_tasks, 4);
         assert_eq!(c.default_min_free_disk_percent, 25);
+        assert_eq!(c.default_docker_prune_unused_days, 5);
         assert_eq!(
             (
                 c.default_machine_cpu_request.as_str(),
@@ -1060,6 +1076,13 @@ mod tests {
         );
         assert!(cfg(&[("FLEET_DEFAULT_MIN_FREE_DISK_PERCENT", "0")]).is_err());
         assert!(cfg(&[("FLEET_DEFAULT_MIN_FREE_DISK_PERCENT", "95")]).is_err());
+        assert_eq!(
+            cfg(&[("FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS", "0")])
+                .unwrap()
+                .default_docker_prune_unused_days,
+            0
+        );
+        assert!(cfg(&[("FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS", "366")]).is_err());
         assert_eq!(
             cfg(&[("FLEET_HANDOFF_MODE", "rwo")]).unwrap().handoff_mode,
             crate::HandoffMode::Rwo

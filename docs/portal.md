@@ -502,13 +502,16 @@ The audit log has its own page (`/audit`, admins) with filters for action and ac
   deletable was left.
 - **Automatic Docker prune**: on the same trigger, and also when Docker's data disk
   (`/data/docker`, its own disk in the `split` layout) is below the threshold, `fleet-agent` first
-  removes everything in Docker that was not used for 5 days (`crates/fleet-agent/src/docker_gc.rs`),
+  removes everything in Docker that was not used for 5 days (profile field `dockerPruneUnusedDays`,
+  else the Helm value `machine.dockerPruneUnusedDays` / `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS`,
+  0–365, 0 = off, passed to the machine as `FLEET_AGENT_DOCKER_UNUSED_DAYS`;
+  `crates/fleet-agent/src/docker_gc.rs`),
   then the workspace cleanup above re-checks the free space (images can be pulled again, workspace
   data cannot). It does not stop when enough is free. Stopped containers whose last start / finish
   is older than that (`docker rm`, their volumes are kept); images no remaining container uses and
   whose last use is older (`docker rmi` per tag, never `-f`); build cache
-  (`docker builder prune --filter until=120h`, BuildKit's last use); unused networks
-  (`docker network prune --filter until=120h`). Volumes are never removed automatically. Docker's
+  (`docker builder prune --filter until=<days×24>h`, BuildKit's last use); unused networks
+  (`docker network prune --filter until=<days×24>h`). Volumes are never removed automatically. Docker's
   `until` filter for images would compare the creation time, so `fleet-agent` keeps the last use
   itself: every 5 minutes it records the images of running containers, and images it has not seen
   before as first seen now, in `/data/.fleet-agent/docker-images.json` (`FLEET_AGENT_DOCKER_LEDGER`).

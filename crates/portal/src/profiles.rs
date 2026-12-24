@@ -45,6 +45,8 @@ pub struct ProfileRow {
     pub max_concurrent_tasks: u32,
     /// Automatic workspace cleanup at task start below this free share of the disk (percent).
     pub min_free_disk_percent: u32,
+    /// Automatic Docker prune of data unused for this many days (0 = off).
+    pub docker_prune_unused_days: u32,
     /// `2 / 8 CPU · 4Gi / 16Gi` (request / limit).
     pub resources: String,
     /// `home 5Gi · data 100Gi · docker 50Gi`.
@@ -74,6 +76,7 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
         clis: e.clis.clone(),
         max_concurrent_tasks: e.max_concurrent_tasks,
         min_free_disk_percent: e.min_free_disk_percent,
+        docker_prune_unused_days: e.docker_prune_unused_days,
         resources: format!(
             "{} / {} CPU · {} / {} memory (request / limit)",
             e.cpu_request, e.cpu_limit, e.memory_request, e.memory_limit

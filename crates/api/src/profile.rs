@@ -60,6 +60,11 @@ pub struct MachineProfileSpec {
     /// on; empty: `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (25).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_free_disk_percent: Option<u32>,
+    /// Automatic Docker prune at that cleanup: containers, images, build cache and networks not
+    /// used for this many days are removed first (0 = off, up to 365); empty:
+    /// `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS` (5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_prune_unused_days: Option<u32>,
     /// CPU/memory of the machine pod; empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_*`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<MachineResources>,
@@ -325,6 +330,11 @@ pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(),
     {
         return Err("minFreeDiskPercent: 1 to 90".into());
     }
+    if let Some(n) = profile.docker_prune_unused_days
+        && !DOCKER_PRUNE_UNUSED_DAYS.contains(&n)
+    {
+        return Err("dockerPruneUnusedDays: 0 (off) to 365".into());
+    }
     let r = profile.resources.clone().unwrap_or_default();
     for (field, value, max) in [
         ("resources.cpuRequest", &r.cpu_request, None),
@@ -518,6 +528,8 @@ fn check_quantity(field: &str, value: &Option<String>, max: Option<&String>) -> 
 
 /// Allowed values of `minFreeDiskPercent` / `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`.
 pub const MIN_FREE_DISK_PERCENT: std::ops::RangeInclusive<u32> = 1..=90;
+/// Allowed values of `dockerPruneUnusedDays` / `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS` (0 = off).
+pub const DOCKER_PRUNE_UNUSED_DAYS: std::ops::RangeInclusive<u32> = 0..=365;
 
 /// Effective settings of a profile's machines (profile value or installation default).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -525,6 +537,7 @@ pub struct Effective {
     pub clis: Vec<String>,
     pub max_concurrent_tasks: u32,
     pub min_free_disk_percent: u32,
+    pub docker_prune_unused_days: u32,
     pub cpu_request: String,
     pub cpu_limit: String,
     pub memory_request: String,
@@ -577,6 +590,9 @@ pub fn effective(profile: &MachineProfileSpec, cfg: &crate::Config) -> Effective
         min_free_disk_percent: profile
             .min_free_disk_percent
             .unwrap_or(cfg.default_min_free_disk_percent),
+        docker_prune_unused_days: profile
+            .docker_prune_unused_days
+            .unwrap_or(cfg.default_docker_prune_unused_days),
         cpu_request: or(r.cpu_request, &cfg.default_machine_cpu_request),
         cpu_limit: or(r.cpu_limit, &cfg.default_machine_cpu_limit),
         memory_request: or(r.memory_request, &cfg.default_machine_memory_request),
@@ -678,6 +694,13 @@ mod tests {
         assert_eq!(
             effective(&p("image: i\nminFreeDiskPercent: 40"), &cfg).min_free_disk_percent,
             40
+        );
+        assert!(validate(&p("image: i\ndockerPruneUnusedDays: 0"), &cfg).is_ok());
+        assert!(validate(&p("image: i\ndockerPruneUnusedDays: 400"), &cfg).is_err());
+        assert_eq!(effective(&p("image: i"), &cfg).docker_prune_unused_days, 5);
+        assert_eq!(
+            effective(&p("image: i\ndockerPruneUnusedDays: 14"), &cfg).docker_prune_unused_days,
+            14
         );
         let mut nul = p("image: i");
         nul.env.insert("X".into(), "a\0b".into());

@@ -471,6 +471,15 @@ spec:
                     description: Rootful `dockerd` inside the VM; needs a Kata runtime class.
                     type: boolean
                 type: object
+              dockerPruneUnusedDays:
+                description: |-
+                  Automatic Docker prune at that cleanup: containers, images, build cache and networks not
+                  used for this many days are removed first (0 = off, up to 365); empty:
+                  `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS` (5).
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
               egress:
                 description: |-
                   Named NetworkPolicy egress presets. Empty: allow all egress. Otherwise a machine may send

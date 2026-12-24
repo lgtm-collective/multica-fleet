@@ -101,6 +101,10 @@ machine:
   # machine's workspaces disk is free, fleet-agent deletes idle workspaces until it is free again
   # (always on). A profile's `minFreeDiskPercent` overrides it.
   minFreeDiskPercent: 25
+  # FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS (0-365, 0 = off): at that cleanup fleet-agent first
+  # removes Docker containers, images, build cache and networks unused for this many days (never
+  # volumes). A profile's `dockerPruneUnusedDays` overrides it.
+  dockerPruneUnusedDays: 5
   resources:
     cpuRequest: "1"
     cpuLimit: "8"
