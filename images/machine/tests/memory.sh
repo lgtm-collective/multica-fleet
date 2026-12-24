@@ -51,6 +51,22 @@ grep -qw memory "$T/cg/tasks/cgroup.subtree_control" || fail "memory not delegat
 [ "$AGENT_TASK_CGROUPS" = "$T/cg/tasks" ] || fail "AGENT_TASK_CGROUPS"
 echo "ok cgroups"
 
+# no memory limit ("max"): no tasks/memory.max, no exit under set -e
+echo max > "$T/cg/memory.max"
+rm -f "$T/cg/tasks/memory.max"
+FLEET_KATA_VM=1 memory_fit_guest 2>/dev/null
+memory_cgroups 2>"$T/log"
+[ ! -e "$T/cg/tasks/memory.max" ] || fail "tasks/memory.max without limit"
+grep -q 'no limit known' "$T/log" || fail "log: $(cat "$T/log")"
+echo "ok unlimited"
+
+# not root: chown of the delegated files fails, memory_cgroups still finishes
+mkdir -p "$T/bin"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/chown"
+chmod +x "$T/bin/chown"
+PATH="$T/bin:$PATH" memory_cgroups 2>/dev/null
+echo "ok chown fails"
+
 memory_protect 2>/dev/null
 [ "$(cat "$T/proc/1/oom_score_adj")" = -900 ] || fail "oom_score_adj of pid 1"
 echo "ok oom_score_adj"

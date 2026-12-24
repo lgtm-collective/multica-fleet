@@ -43,7 +43,8 @@ mem_mib() { echo "$(($1 >> 20)) MiB"; }
 memory_limit() {
   local v
   v=$(cat "$MEMORY_CG/memory.max" 2>/dev/null) || return 0
-  [[ $v =~ ^[0-9]+$ ]] && echo "$v"
+  # status 0 also for "max": callers run limit=$(memory_limit) under set -e
+  if [[ $v =~ ^[0-9]+$ ]]; then echo "$v"; fi
 }
 
 memory_fit_guest() {
@@ -121,9 +122,10 @@ memory_cgroups() {
   fi
   # delegation: the agent creates a cgroup per task below tasks/ and moves its own processes there
   # from system/ (needs the common parent's cgroup.procs). Moving back into system/ stays root's.
+  # A failed chown (not root) must not end the entrypoint (set -e).
   for f in "$cg/tasks" "$cg/tasks/cgroup.procs" "$cg/tasks/cgroup.subtree_control" "$cg/tasks/cgroup.threads" \
     "$cg/cgroup.procs"; do
-    [ -e "$f" ] && chown 1000:1000 "$f" 2>/dev/null
+    [ ! -e "$f" ] || chown 1000:1000 "$f" 2>/dev/null || :
   done
   export AGENT_TASK_CGROUPS="$cg/tasks"
   if [ -n "$limit" ] && ((limit > 2 * reserve)); then
