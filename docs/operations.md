@@ -156,7 +156,7 @@ model discovery and tasks. `cost`, when given, is written with all four fields (
 `cacheRead`, `cacheWrite`, missing ones as `0`) because Pi 1.10 rejects the whole file otherwise.
 Changing a `PiSharedProvider` reconciles every account and reaches running machines within a few
 seconds. On the Agents page users can pick an allowed shared provider in the Subscription dropdown (required on new agents; the group is hidden when the CLI has none)
-(only for Pi/Oh My Pi) and then one of its models (from discovery, or the CRD catalog as fallback)
+(only for Pi/Oh My Pi) and then one of its models (always the CRD catalog, so a newly added model is offered right away)
 without a personal subscription. A `MachineProfile.spec.files` mount at the same path still shadows
 the generated catalog.
 

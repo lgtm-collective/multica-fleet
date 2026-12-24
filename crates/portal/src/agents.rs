@@ -2322,7 +2322,7 @@ struct ModelsQuery {
     /// The agent's persisted thinking/effort level.
     #[serde(default)]
     thinking: String,
-    /// Pick only this shared provider's models (and fall back to its CRD catalog).
+    /// Pick only this shared provider's models, taken from its CRD catalog.
     #[serde(default)]
     shared: String,
 }
@@ -2399,6 +2399,28 @@ pub fn catalog_models(shared: &str, spec: &api::PiSharedProviderSpec) -> Vec<Mod
         .collect()
 }
 
+/// Model list of a picked shared provider. The CRD catalog is authoritative: the daemon caches a
+/// CLI's model list (15 minutes, then stale-while-revalidate), so a model just added to the
+/// provider would otherwise stay invisible for a while, and a removed one would linger. The
+/// discovered list only contributes what the catalog does not know: the thinking/effort levels
+/// of models the machine already reports.
+pub fn shared_models(
+    shared: &str,
+    spec: &api::PiSharedProviderSpec,
+    discovered: &[ModelEntry],
+) -> Vec<ModelEntry> {
+    let found = models_of_shared(discovered, shared);
+    catalog_models(shared, spec)
+        .into_iter()
+        .map(|mut m| {
+            if let Some(d) = found.iter().find(|d| d.id == m.id) {
+                m.thinking = d.thinking.clone();
+            }
+            m
+        })
+        .collect()
+}
+
 /// The model dropdown of a form, loaded when its dialog opens and whenever its CLI changes: asks
 /// the runtime's CLI (through Multica and the machine's daemon) which models it offers. Never
 /// blocks the page itself.
@@ -2463,13 +2485,7 @@ async fn models(
         .collect();
     let discovered = union_models(&lists);
     let (models, shared_active) = if let Some(p) = shared_provider {
-        let filtered = models_of_shared(&discovered, &shared);
-        let list = if filtered.is_empty() {
-            catalog_models(&shared, &p.spec)
-        } else {
-            filtered
-        };
-        (list, true)
+        (shared_models(&shared, &p.spec, &discovered), true)
     } else {
         // Probes apply every shared provider of the account so they can be picked; with a
         // personal subscription (or no subscription) they must not appear in the model list.
@@ -2998,6 +3014,36 @@ models:
         assert_eq!(catalog[0].id, "gateway/combo-text");
         assert_eq!(catalog[0].provider, "gateway");
         assert_eq!(catalog[1].label, "Research");
+        // a picked shared provider always lists its catalog: a model only the catalog knows
+        // (machine's list still cached) shows up, one only the machine still reports is dropped,
+        // and thinking levels of models the machine reports are kept
+        let thinking = multica_client::ModelThinking {
+            supported_levels: vec![multica_client::ThinkingLevel {
+                value: "high".into(),
+                ..Default::default()
+            }],
+            default_level: "high".into(),
+        };
+        let stale = vec![
+            ModelEntry {
+                id: "gateway/combo-text".into(),
+                provider: "gateway".into(),
+                thinking: Some(thinking.clone()),
+                ..Default::default()
+            },
+            ModelEntry {
+                id: "gateway/removed".into(),
+                provider: "gateway".into(),
+                ..Default::default()
+            },
+        ];
+        let listed = shared_models("gateway", &provider.spec, &stale);
+        let ids: Vec<_> = listed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["gateway/combo-text", "gateway/combo-research"]);
+        assert_eq!(listed[0].label, "Text");
+        assert_eq!(listed[0].thinking, Some(thinking));
+        assert_eq!(listed[1].thinking, None);
+        assert_eq!(shared_models("gateway", &provider.spec, &[]).len(), 2);
     }
 
     #[test]

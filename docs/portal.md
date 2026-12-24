@@ -288,8 +288,9 @@ profiles.
 are listed read-only on the Subscriptions page (name, description, models, never keys). For a Pi or
 Oh My Pi agent the Agents dialog's Subscription dropdown also offers the providers allowed to the
 user's OIDC groups as `⚡ <displayName>`; picking one clears the personal subscription, requires a
-model of that provider (the model dropdown is filtered to it and falls back to the CRD's `models`
-list when discovery has none) and stores `"shared": "<provider>"` in the agents map. The controller
+model of that provider (the model dropdown lists the CRD's `models`, not the machine's discovered
+list, which the daemon caches for 15 minutes; discovery only adds the thinking levels of models it
+already knows) and stores `"shared": "<provider>"` in the agents map. The controller
 generates a `shared_<provider>.json` profile in the account's profiles Secret (an
 `apiKeySecretRef` key arrives as `FLEET_PI_<NAME>_KEY`), and the machine applies it to tasks of
 agents that picked the provider; Pi/OMP model discovery probes get all allowed shared-provider keys
