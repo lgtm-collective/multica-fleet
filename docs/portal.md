@@ -490,10 +490,12 @@ The audit log has its own page (`/audit`, admins) with filters for action and ac
   ones (`WEBUI_PROTECT_WORKSPACES`) are refused by `fleet-agent` itself, after a fresh scan of the
   one directory right before deleting. `POST /v1/workspaces/delete`.
 - **Automatic cleanup (always on)**: `fleet-agent` checks the workspaces root every 10 s for new
-  task directories. When a task starts and less than 25 % of that disk is free
-  (`FLEET_AGENT_MIN_FREE_PERCENT`, 1–90; there is no off switch), it empties `.webui-trash` and then
+  task directories. When a task starts and less than the threshold of that disk is free (25 % by
+  default; profile field `minFreeDiskPercent`, else the Helm value `machine.minFreeDiskPercent` /
+  `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`, 1–90, passed to the machine as
+  `FLEET_AGENT_MIN_FREE_PERCENT`; there is no off switch), it empties `.webui-trash` and then
   deletes the least recently used idle data one at a time, re-checking the free space after each,
-  until 25 % is free again: whole idle workspaces and, inside workspaces in use, their idle task
+  until the threshold is free again: whole idle workspaces and, inside workspaces in use, their idle task
   directories (`workspaces::free_up`). The same rules as a manual deletion apply (in use, grace
   period, blind mode, `WEBUI_PROTECT_WORKSPACES`, fresh scan right before each deletion);
   `.repos` is never touched. The machine log shows what was deleted, or a warning when nothing

@@ -90,6 +90,9 @@ pub struct Config {
     pub machine_kata_runtime_classes: Vec<String>,
     pub default_max_machines_per_user: u32,
     pub default_max_concurrent_tasks: u32,
+    /// Free share of the workspaces disk (percent, 1–90) below which a machine's fleet-agent
+    /// deletes idle workspaces when a task starts (`FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`, 25).
+    pub default_min_free_disk_percent: u32,
     pub default_machine_cpu_request: String,
     pub default_machine_cpu_limit: String,
     pub default_machine_memory_request: String,
@@ -312,6 +315,18 @@ impl Config {
             machine_runtime_class,
             default_max_machines_per_user: r.u32("FLEET_DEFAULT_MAX_MACHINES_PER_USER", 3)?,
             default_max_concurrent_tasks: r.u32("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", 4)?,
+            default_min_free_disk_percent: {
+                let var = "FLEET_DEFAULT_MIN_FREE_DISK_PERCENT";
+                let n = r.u32(var, 25)?;
+                if !crate::profile::MIN_FREE_DISK_PERCENT.contains(&n) {
+                    return Err(ConfigError::Invalid {
+                        var,
+                        value: n.to_string(),
+                        expected: "a percentage from 1 to 90",
+                    });
+                }
+                n
+            },
             default_machine_cpu_request: r.string("FLEET_DEFAULT_MACHINE_CPU_REQUEST", "1"),
             default_machine_cpu_limit: r.string("FLEET_DEFAULT_MACHINE_CPU_LIMIT", "8"),
             default_machine_memory_request: r.string("FLEET_DEFAULT_MACHINE_MEMORY_REQUEST", "4Gi"),
@@ -815,6 +830,7 @@ mod tests {
         assert_eq!(c.machine_kata_runtime_classes, ["kata-qemu"]);
         assert_eq!(c.default_max_machines_per_user, 3);
         assert_eq!(c.default_max_concurrent_tasks, 4);
+        assert_eq!(c.default_min_free_disk_percent, 25);
         assert_eq!(
             (
                 c.default_machine_cpu_request.as_str(),
@@ -1022,6 +1038,14 @@ mod tests {
             })
         ));
         assert!(cfg(&[("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", "-1")]).is_err());
+        assert_eq!(
+            cfg(&[("FLEET_DEFAULT_MIN_FREE_DISK_PERCENT", "15")])
+                .unwrap()
+                .default_min_free_disk_percent,
+            15
+        );
+        assert!(cfg(&[("FLEET_DEFAULT_MIN_FREE_DISK_PERCENT", "0")]).is_err());
+        assert!(cfg(&[("FLEET_DEFAULT_MIN_FREE_DISK_PERCENT", "95")]).is_err());
         assert_eq!(
             cfg(&[("FLEET_HANDOFF_MODE", "rwo")]).unwrap().handoff_mode,
             crate::HandoffMode::Rwo

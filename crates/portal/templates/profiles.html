@@ -30,6 +30,7 @@
       <dt>Parallel tasks</dt><dd>{{ p.max_concurrent_tasks }}</dd>
       <dt>Resources</dt><dd>{{ p.resources }}</dd>
       <dt>Volumes</dt><dd>{{ p.storage }} <small class="hint">(grow only)</small></dd>
+      <dt>Disk cleanup</dt><dd>below {{ p.min_free_disk_percent }} % free, idle workspaces are deleted when a task starts</dd>
       {% if !p.env.is_empty() %}<dt>Environment</dt><dd>{% for k in p.env %}<span class="tag">{{ k }}</span> {% endfor %}</dd>{% endif %}
       {% if !p.placement.is_empty() %}<dt>Placement</dt><dd>{% for k in p.placement %}<span class="tag">{{ k }}</span> {% endfor %}</dd>{% endif %}
       {% match p.valid %}{% when Ok with (_v) %}{% when Err with (e) %}<dt>Problem</dt><dd class="error">{{ e }}</dd>{% endmatch %}

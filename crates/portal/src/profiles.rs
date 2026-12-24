@@ -43,6 +43,8 @@ pub struct ProfileRow {
     /// CLIs offered to the daemon; empty = all of the image.
     pub clis: Vec<String>,
     pub max_concurrent_tasks: u32,
+    /// Automatic workspace cleanup at task start below this free share of the disk (percent).
+    pub min_free_disk_percent: u32,
     /// `2 / 8 CPU · 4Gi / 16Gi` (request / limit).
     pub resources: String,
     /// `home 5Gi · data 100Gi · docker 50Gi`.
@@ -71,6 +73,7 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
     ProfileRow {
         clis: e.clis.clone(),
         max_concurrent_tasks: e.max_concurrent_tasks,
+        min_free_disk_percent: e.min_free_disk_percent,
         resources: format!(
             "{} / {} CPU · {} / {} memory (request / limit)",
             e.cpu_request, e.cpu_limit, e.memory_request, e.memory_limit
@@ -203,6 +206,7 @@ mod tests {
         assert_eq!(r.runtime_class, "kata-qemu");
         assert_eq!(r.env, ["A"]);
         assert_eq!(r.max_concurrent_tasks, 4);
+        assert_eq!(r.min_free_disk_percent, 25);
         assert!(r.storage.contains("data 100Gi"), "{}", r.storage);
         assert_eq!(r.placement, ["gpu=true", "1 toleration(s)"]);
         assert_eq!(r.egress, ["gateway", "git"]);

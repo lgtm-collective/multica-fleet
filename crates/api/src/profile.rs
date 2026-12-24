@@ -55,6 +55,11 @@ pub struct MachineProfileSpec {
     /// Tasks one machine runs in parallel; empty: `FLEET_DEFAULT_MAX_CONCURRENT_TASKS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_tasks: Option<u32>,
+    /// Automatic workspace cleanup: when a task starts and less than this share (percent, 1–90)
+    /// of the workspaces disk is free, idle workspaces are deleted until it is free again. Always
+    /// on; empty: `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (25).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_percent: Option<u32>,
     /// CPU/memory of the machine pod; empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_*`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<MachineResources>,
@@ -315,6 +320,11 @@ pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(),
     {
         return Err("maxConcurrentTasks: 1 to 64".into());
     }
+    if let Some(n) = profile.min_free_disk_percent
+        && !MIN_FREE_DISK_PERCENT.contains(&n)
+    {
+        return Err("minFreeDiskPercent: 1 to 90".into());
+    }
     let r = profile.resources.clone().unwrap_or_default();
     for (field, value, max) in [
         ("resources.cpuRequest", &r.cpu_request, None),
@@ -506,11 +516,15 @@ fn check_quantity(field: &str, value: &Option<String>, max: Option<&String>) -> 
     Ok(())
 }
 
+/// Allowed values of `minFreeDiskPercent` / `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`.
+pub const MIN_FREE_DISK_PERCENT: std::ops::RangeInclusive<u32> = 1..=90;
+
 /// Effective settings of a profile's machines (profile value or installation default).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Effective {
     pub clis: Vec<String>,
     pub max_concurrent_tasks: u32,
+    pub min_free_disk_percent: u32,
     pub cpu_request: String,
     pub cpu_limit: String,
     pub memory_request: String,
@@ -546,6 +560,9 @@ pub fn effective(profile: &MachineProfileSpec, cfg: &crate::Config) -> Effective
         max_concurrent_tasks: profile
             .max_concurrent_tasks
             .unwrap_or(cfg.default_max_concurrent_tasks),
+        min_free_disk_percent: profile
+            .min_free_disk_percent
+            .unwrap_or(cfg.default_min_free_disk_percent),
         cpu_request: or(r.cpu_request, &cfg.default_machine_cpu_request),
         cpu_limit: or(r.cpu_limit, &cfg.default_machine_cpu_limit),
         memory_request: or(r.memory_request, &cfg.default_machine_memory_request),
@@ -640,6 +657,14 @@ mod tests {
         assert!(validate(&p("image: i\nenv: {FLEET_X: x}"), &cfg).is_err());
         assert!(validate(&p("image: i\nenv: {DIND_MODE: x}"), &cfg).is_err());
         assert!(validate(&p("image: i\nenv: {'bad name': x}"), &cfg).is_err());
+        assert!(validate(&p("image: i\nminFreeDiskPercent: 40"), &cfg).is_ok());
+        assert!(validate(&p("image: i\nminFreeDiskPercent: 0"), &cfg).is_err());
+        assert!(validate(&p("image: i\nminFreeDiskPercent: 91"), &cfg).is_err());
+        assert_eq!(effective(&p("image: i"), &cfg).min_free_disk_percent, 25);
+        assert_eq!(
+            effective(&p("image: i\nminFreeDiskPercent: 40"), &cfg).min_free_disk_percent,
+            40
+        );
         let mut nul = p("image: i");
         nul.env.insert("X".into(), "a\0b".into());
         assert!(validate(&nul, &cfg).is_err());

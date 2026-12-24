@@ -582,6 +582,15 @@ spec:
                 minimum: 0.0
                 nullable: true
                 type: integer
+              minFreeDiskPercent:
+                description: |-
+                  Automatic workspace cleanup: when a task starts and less than this share (percent, 1–90)
+                  of the workspaces disk is free, idle workspaces are deleted until it is free again. Always
+                  on; empty: `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (25).
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
               nodeSelector:
                 additionalProperties:
                   type: string

@@ -31,6 +31,7 @@ operation:
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
 | `machine.maxMachinesPerUser` | machine (`count/statefulsets.apps`) quota per account and the portal's machine limit; `limits.cpu`/`limits.memory` are this × (`machine.maximums` + 1 CPU / 2 GiB pod overhead + `backup.quotaHeadroom` while backups are on) |
+| `machine.minFreeDiskPercent` | `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (25, 1–90): automatic workspace cleanup, always on. When a task starts and less than this share of the machine's workspaces disk is free, `fleet-agent` deletes idle workspaces until it is free again. A profile's `minFreeDiskPercent` overrides it; the controller passes the value to the machine as `FLEET_AGENT_MIN_FREE_PERCENT` |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
 | `storage.layout` | `FLEET_STORAGE_LAYOUT` (`split` default, `single`): `split` gives each machine separate `home`, `data` and `docker` PVCs; `single` gives one `<machine>-data` PVC holding all three, sized as the sum of `storage.sizes.home` + `data` + `docker` (docker only while Docker is enabled). In Block data mode the single disk is `/dev/data-disk` formatted at `/data` with `/data/home` bind-mounted at `/home/agent`; Docker data is `/data/docker` on it. Installation-wide and fixed for new PVCs: changing it later does not migrate existing volumes (backup/restore or recreate machines). In `single` layout use `data` in `backup.volumes` to back up the whole machine disk |
@@ -39,7 +40,7 @@ operation:
 | `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
 | `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`): each value is the default **and the maximum**. Users may set shorter values on the Account page (`Account.spec.retention.taskDirs`); the controller always uses the lower of the user's and the installation's value, so lowering an installation value later also shortens longer user values |
 | `retention.auditLog` | audit JSONL retention |
-| machine profile env | `fleet-agent`: `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, 300), `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables), `FLEET_AGENT_CLAUDE_PROBE_URL` (Messages API fallback, `off` by default), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (5); automatic workspace cleanup at task start below `FLEET_AGENT_MIN_FREE_PERCENT` (25) free, always on; workspace scan: `WEBUI_PROTECT_WORKSPACES`, `WEBUI_ACTIVITY_GRACE`, `WEBUI_BLIND_GRACE`, `WEBUI_TRASH`, … |
+| machine profile env | `fleet-agent`: `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, 300), `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables), `FLEET_AGENT_CLAUDE_PROBE_URL` (Messages API fallback, `off` by default), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (5); workspace scan: `WEBUI_PROTECT_WORKSPACES`, `WEBUI_ACTIVITY_GRACE`, `WEBUI_BLIND_GRACE`, `WEBUI_TRASH`, … |
 | machine handoff env | `AGENT_SANDBOX_HANDOFF=auto\|indirect\|off`; `AGENT_SANDBOX_HANDOFF_TIMEOUT` (60 s, task start), `AGENT_SANDBOX_HANDOFF_PUSH_TIMEOUT` (300 s, task end), `AGENT_SANDBOX_HANDOFF_DIR` (`/mnt/fleet-handoff`), `HANDOFF_DIRECT_MAX_TOKENS` (per-agent field), `FLEET_HANDOFF_DIRECT_MAX_TOKENS` (installation default 150000). Handoff errors go to `<handoff>/errors.jsonl`. |
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
 | `portal.auditLog.maxFileSize`, `portal.auditLog.maxTotalSize` | audit JSONL segment rotation size (`64Mi`) and directory cap (`512Mi`, `0` = no cap); keep the cap below the PVC size |
@@ -169,6 +170,7 @@ spec:
   image: ghcr.io/lgtm-collective/multica-fleet-machine:main
   docker: {enabled: true}
   maxConcurrentTasks: 4
+  minFreeDiskPercent: 25               # empty: machine.minFreeDiskPercent
   resources: {cpuLimit: "8", memoryLimit: 16Gi}
   storage: {data: 100Gi}
 ---
