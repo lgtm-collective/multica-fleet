@@ -259,6 +259,20 @@ pub struct MachineStatus {
     /// The last in-place restore (`spec.restoreRequest`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreStatus>,
+    /// The pod the controller last deleted because its pod overhead differed from its
+    /// RuntimeClass; kept until a pod has the current overhead (one deletion per pod and value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overhead_recreate: Option<OverheadRecreate>,
+}
+
+/// A machine pod deleted to apply a changed RuntimeClass overhead (`overhead.podFixed`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OverheadRecreate {
+    /// UID of the deleted pod.
+    pub pod_uid: String,
+    /// The overhead the new pod should get, e.g. `cpu=1, memory=2560Mi`.
+    pub overhead: String,
 }
 
 /// Backup state of one machine volume.

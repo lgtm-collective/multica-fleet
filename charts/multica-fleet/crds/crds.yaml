@@ -353,6 +353,22 @@ spec:
                 format: int64
                 nullable: true
                 type: integer
+              overheadRecreate:
+                description: |-
+                  The pod the controller last deleted because its pod overhead differed from its
+                  RuntimeClass; kept until a pod has the current overhead (one deletion per pod and value).
+                nullable: true
+                properties:
+                  overhead:
+                    description: The overhead the new pod should get, e.g. `cpu=1, memory=2560Mi`.
+                    type: string
+                  podUid:
+                    description: UID of the deleted pod.
+                    type: string
+                required:
+                - overhead
+                - podUid
+                type: object
               pendingChanges:
                 description: What a pending restart would change, e.g. `image`, `resources`.
                 items:

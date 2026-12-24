@@ -30,7 +30,7 @@ operation:
 | release namespace | `FLEET_SYSTEM_NAMESPACE` (chart: always `.Release.Namespace`; install with `helm -n <namespace>`): namespace of the portal/controller, Account key Secrets, OIDC client secrets and declarative profiles/MCP servers/shared providers/skill sets; unset defaults to `fleet-system`. Account namespaces stay `fleet-<account>` |
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
-| `machine.maxMachinesPerUser` | machine (`count/statefulsets.apps`) quota per account and the portal's machine limit; `limits.cpu`/`limits.memory` are this × (`machine.maximums` + 1 CPU / 2 GiB pod overhead + `backup.quotaHeadroom` while backups are on) |
+| `machine.maxMachinesPerUser` | machine (`count/statefulsets.apps`) quota per account and the portal's machine limit; `limits.cpu`/`limits.memory` are this × (`machine.maximums` + pod overhead + `backup.quotaHeadroom` while backups are on); the pod overhead is the largest `overhead.podFixed` of the machines' RuntimeClasses, at least 1 CPU / 2 GiB |
 | `machine.minFreeDiskPercent` | `FLEET_DEFAULT_MIN_FREE_DISK_PERCENT` (33, 1–90): automatic workspace cleanup, always on. When a task starts and less than this share of the machine's workspaces disk is free, `fleet-agent` deletes idle workspaces until it is free again. A profile's `minFreeDiskPercent` overrides it; the controller passes the value to the machine as `FLEET_AGENT_MIN_FREE_PERCENT` |
 | `machine.dockerPruneUnusedDays` | `FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS` (5, 0–365, 0 = off): automatic Docker prune. At the cleanup above (and also when Docker's data disk is below the threshold), `fleet-agent` first removes Docker containers, images, build cache and networks not used for this many days, never volumes, and does not stop early ([portal.md](portal.md), automatic Docker prune). A profile's `dockerPruneUnusedDays` overrides it; the controller passes the value as `FLEET_AGENT_DOCKER_UNUSED_DAYS` |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
@@ -442,9 +442,12 @@ root phase of the entrypoint, privileged machines):
 - **Guest RAM fit** (only with `FLEET_KATA_VM=1`, which the controller sets for runtime classes in
   `FLEET_MACHINE_KATA_RUNTIME_CLASSES`): RAM blocks above the limit + `AGENT_GUEST_MEMORY_HEADROOM`
   (default `768Mi`, `off` keeps all) are taken offline, so the guest runs out of memory before the
-  pod cgroup does and the guest's own OOM killer chooses. Keep the headroom at least 512 MiB below
-  `overhead.podFixed.memory` (room for QEMU, virtiofsd and the shim); with a larger overhead raise it
-  per profile (`env: {AGENT_GUEST_MEMORY_HEADROOM: 1536Mi}`).
+  pod cgroup does and the guest's own OOM killer chooses. Keep the headroom at least 1 GiB below
+  the overhead: `overhead.podFixed.memory >= AGENT_GUEST_MEMORY_HEADROOM + 1Gi` (room for QEMU,
+  virtiofsd, the shim and the kernel memory charged to the pod; 512 MiB was too little in practice,
+  see below). With the default headroom of 768Mi the overhead must be at least 1792Mi. Raise the
+  headroom per profile only together with the overhead and only while the 1 GiB gap remains:
+  `env: {AGENT_GUEST_MEMORY_HEADROOM: 1536Mi}` needs an overhead of at least 2560Mi.
 - **Task cgroups:** tini, the daemon, fleet-agent and rootful dockerd run in `system/`; agent CLIs
   (one cgroup each, `memory.oom.group=1`, made by the `agent-env-profile` shim), web terminal shells
   and Docker containers (rootful: `cgroup-parent /tasks/docker`; rootless: the whole dockerd) run below
@@ -460,6 +463,35 @@ when the container has `CAP_SYS_RESOURCE`. Each step is logged at start (`memory
 `kubectl logs`). Node side, also worth setting: kubelet `systemReserved`/`kubeReserved` and
 `evictionHard: memory.available`, or Kata free page reporting (`reclaim_guest_freed_memory` in
 `configuration-qemu.toml`, Kata ≥ 3.x), which returns freed guest memory to the node.
+
+**Why 1 GiB between headroom and overhead.** A 12 GiB machine with overhead 1280Mi had a pod limit
+of 12288 + 1280 = 13568 MiB on the node and 12288 + 768 = 13056 MiB guest RAM: 512 MiB for
+everything outside guest RAM, but about 700 MiB was in use there (≈136 MiB process RSS, ≈560 MiB
+kernel memory). Guest page cache fills guest RAM too, and touched pages stay charged to the pod, so
+the pod reached its limit without the guest ever running out of memory: the guest's OOM killer never
+acted and the node killed the whole VM.
+
+**The overhead is fixed at pod creation.** Kubernetes copies `overhead.podFixed` from the
+RuntimeClass into `pod.spec.overhead` once, when the pod is created. Container restarts, VM restarts
+and node reboots reuse the pod, and the StatefulSet's pod template does not change with the
+RuntimeClass, so a raised overhead never reaches a running machine by itself. The controller
+compares each machine pod's `spec.overhead` with `overhead.podFixed` of its RuntimeClass (as
+quantities: `2560Mi` equals `2.5Gi`; it watches RuntimeClasses and checks every round). When they
+differ, the machine has a pending update (`phase: UpdatePending`, `pendingChanges: [podOverhead]`,
+condition `PodOverhead` with the old and the new value):
+
+- it waits until no task runs — never interrupted for this, no drain, no update timeout — and for a
+  free update slot (`machine.maxParallelUpdates`);
+- it waits until the account quota already reserves the new overhead (reason `WaitingForQuota`; the
+  account reconcile raises it, see "Kept volumes and quota"), so the new pod is not refused;
+- then it deletes the pod (reason `Recreating`); the StatefulSet creates it again with the new
+  overhead, the PVCs stay. One deletion per pod and value: if the new pod still differs, the
+  condition says `NotApplied` and nothing is deleted again (check the RuntimeClass and admission
+  webhooks). A missing or unreadable RuntimeClass changes nothing.
+
+Check a pod: `kubectl get pod <pod> -n <namespace> -o jsonpath='{.spec.overhead}'` against
+`kubectl get runtimeclass <class> -o jsonpath='{.overhead.podFixed}'`; the machine shows the state in
+`kubectl get machine <name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="PodOverhead")]}'`.
 
 ## Kept volumes and quota
 

@@ -63,6 +63,12 @@ a `<machine>-fleet-agent` token Secret and the StatefulSet `<machine>`.
    `restart-request` annotation, which changes the hash; unlike other changes it does not wait for
    the machine to become idle — the daemon is drained and the pod replaced in the same round
    (`pendingChanges` shows `restart` until then; the parallel update limit still applies).
+   **Pod overhead** (HOME-124): Kubernetes fixes `pod.spec.overhead` from the RuntimeClass at pod
+   creation, and the template does not change with the RuntimeClass. When a pod's overhead differs
+   from its RuntimeClass's `overhead.podFixed`, the machine is `UpdatePending`
+   (`pendingChanges: [podOverhead]`, condition `PodOverhead`); once no task runs (never interrupted,
+   no update timeout) and the account quota reserves the new value, the controller deletes the pod
+   (by UID, once per pod and value; `status.overheadRecreate`) and the StatefulSet recreates it.
 4. **Pause.** `spec.paused` sets the StatefulSet replicas to 0. Volumes stay. A blocked account
    (`Account.spec.blocked`) forces every machine to be treated as paused regardless of its own
    flag; `Account.spec.forceStop` skips drain and force-deletes the pod with grace period 0.
@@ -114,11 +120,18 @@ reconcile and removed with the namespace.
 
 The account `ResourceQuota` caps `count/statefulsets.apps` (= machines, since a machine is exactly one
 StatefulSet), `limits.cpu` and `limits.memory`: max machines × (per-machine maximum + pod overhead
-headroom of 1 CPU / 2 GiB + `backup.quotaHeadroom`, default 2 CPU / 2 GiB, while backups are on). It
+headroom + `backup.quotaHeadroom`, default 2 CPU / 2 GiB, while backups are on). The pod overhead
+headroom is the largest `overhead.podFixed` among the RuntimeClasses machines can use (the
+installation default, `FLEET_MACHINE_KATA_RUNTIME_CLASSES` and every class a `MachineProfile` names),
+never less than 1 CPU / 2 GiB, so no quota shrinks; an unreadable RuntimeClass counts as that minimum.
+A RuntimeClass change reconciles every account. It
 deliberately does not cap `pods`: backup, restore and forget pods run next to the machines and must
-neither count as machines nor be refused once the account runs its maximum. The 2 GiB memory headroom
-covers what a Kata VM really accounts above its memory limit (a 14 GiB machine counts 15.25 GiB), so
-with a limit of 1 the machine can still restart while a backup runs. The quota deliberately does
+neither count as machines nor be refused once the account runs its maximum. The memory headroom
+covers what a Kata VM really accounts above its memory limit (a 14 GiB machine with overhead 1280Mi
+counts 15.25 GiB), so with a limit of 1 the machine can still restart while a backup runs. Example:
+one 12 GiB machine, overhead 2560Mi, backup headroom 2 GiB → 12 + 2.5 + 2 = 16.5 GiB (with 1280Mi:
+the 2 GiB minimum, 16 GiB). The machine controller recreates a pod for a changed overhead only once
+the quota holds the new value (see `docs/operations.md`, "Memory and OOM"). The quota deliberately does
 **not** cap `persistentvolumeclaims`, so kept volumes of deleted machines never block creating a new
 machine; the machine limit is enforced by the quota's StatefulSet count and by the portal.
 

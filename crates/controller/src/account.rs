@@ -20,6 +20,8 @@ use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::Resource;
 use serde_json::json;
 
+use crate::overhead::QuotaOverhead;
+
 /// Name of the copied key Secret in `fleet-<user>`; machines use it as `envFrom` (`MULTICA_TOKEN`).
 pub const KEY_SECRET: &str = "multica-key";
 /// Key of the personal access key in the source Secret in the system namespace.
@@ -115,17 +117,11 @@ fn meta(account: &Account, name: &str) -> ObjectMeta {
 /// Quota name of the machine count: each machine is exactly one StatefulSet, while backup,
 /// restore and forget pods are not (a `pods` count would let them block or be blocked by machines).
 pub const MACHINE_COUNT_QUOTA: &str = "count/statefulsets.apps";
-/// Per-machine headroom for the RuntimeClass pod overhead, which counts against the quota: 1 core.
-const OVERHEAD_CPU: f64 = 1.0;
-/// … and 2 GiB (the Kata overhead plus what a VM really accounts above its memory limit).
-const OVERHEAD_MEMORY: f64 = 2.0 * 1024.0 * 1024.0 * 1024.0;
-
 /// `n ×` (the per-machine maximum + pod overhead headroom + `backup`, the room for one backup
 /// mover pod), as millicores (`cpu`) or bytes. Unparsable input (config is checked at load; `0`
 /// and `""` mean none) counts as 0.
-fn scaled(max: &str, backup: &str, n: u32, cpu: bool) -> Quantity {
+fn scaled(max: &str, overhead: f64, backup: &str, n: u32, cpu: bool) -> Quantity {
     let q = |s: &str| api::config::parse_quantity(s).unwrap_or(0.0);
-    let overhead = if cpu { OVERHEAD_CPU } else { OVERHEAD_MEMORY };
     let v = (q(max) + overhead + q(backup)) * f64::from(n);
     Quantity(if cpu {
         format!("{}m", (v * 1000.0).round() as u64)
@@ -134,8 +130,65 @@ fn scaled(max: &str, backup: &str, n: u32, cpu: bool) -> Quantity {
     })
 }
 
+/// The account's `limits.cpu` and `limits.memory` quota: per machine the maximum, the pod overhead
+/// of its RuntimeClass ([`QuotaOverhead`]: the largest of the machines' classes, at least 1 core
+/// and 2 GiB) and, while backups are on, the room for one backup mover pod.
+pub fn quota_limits(
+    account: &Account,
+    cfg: &Config,
+    overhead: QuotaOverhead,
+) -> [(String, Quantity); 2] {
+    let n = max_machines(account, cfg);
+    // Room for one backup mover pod per machine, only while backups are on.
+    let (backup_cpu, backup_memory) = if cfg.backup.enabled() {
+        (
+            cfg.backup.quota_headroom_cpu.as_str(),
+            cfg.backup.quota_headroom_memory.as_str(),
+        )
+    } else {
+        ("", "")
+    };
+    [
+        (
+            "limits.cpu".to_string(),
+            scaled(
+                &cfg.max_machine_cpu_limit,
+                overhead.cpu,
+                backup_cpu,
+                n,
+                true,
+            ),
+        ),
+        (
+            "limits.memory".to_string(),
+            scaled(
+                &cfg.max_machine_memory_limit,
+                overhead.memory,
+                backup_memory,
+                n,
+                false,
+            ),
+        ),
+    ]
+}
+
+fn max_machines(account: &Account, cfg: &Config) -> u32 {
+    account
+        .spec
+        .limits
+        .as_ref()
+        .and_then(|l| l.max_machines)
+        .unwrap_or(cfg.default_max_machines_per_user)
+}
+
 /// Builds everything an account needs. `token` is the personal access key from the source Secret.
-pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> AccountObjects {
+/// `overhead` is the pod overhead the quota reserves per machine (see [`quota_limits`]).
+pub fn desired(
+    account: &Account,
+    token: Option<&[u8]>,
+    cfg: &Config,
+    overhead: QuotaOverhead,
+) -> AccountObjects {
     let acc = account.metadata.name.clone().unwrap_or_default();
     let ns = account_namespace(&acc);
 
@@ -166,50 +219,28 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
         ..Default::default()
     };
 
-    let max_machines = account
-        .spec
-        .limits
-        .as_ref()
-        .and_then(|l| l.max_machines)
-        .unwrap_or(cfg.default_max_machines_per_user);
-    // Room for one backup mover pod per machine, only while backups are on.
-    let (backup_cpu, backup_memory) = if cfg.backup.enabled() {
-        (
-            cfg.backup.quota_headroom_cpu.as_str(),
-            cfg.backup.quota_headroom_memory.as_str(),
-        )
-    } else {
-        ("", "")
-    };
+    let max_machines = max_machines(account, cfg);
     let quota = ResourceQuota {
         metadata: meta(account, "fleet"),
         spec: Some(ResourceQuotaSpec {
-            hard: Some(BTreeMap::from([
-                // Machines, not pods: backup/restore pods must neither count as machines nor be
-                // refused because the account already runs its maximum of machines.
-                (
-                    MACHINE_COUNT_QUOTA.to_string(),
-                    Quantity(max_machines.to_string()),
-                ),
-                // No `persistentvolumeclaims` quota: kept volumes of deleted machines would count
-                // against it and block creating a new machine (cluster test R4). The machine count
-                // is enforced by the StatefulSet count here and by the portal (`maxMachines`);
-                // kept volumes expire by `FLEET_RETENTION_VOLUMES`.
-                // safety net behind the portal's per-machine maximums
-                (
-                    "limits.cpu".to_string(),
-                    scaled(&cfg.max_machine_cpu_limit, backup_cpu, max_machines, true),
-                ),
-                (
-                    "limits.memory".to_string(),
-                    scaled(
-                        &cfg.max_machine_memory_limit,
-                        backup_memory,
-                        max_machines,
-                        false,
+            hard: Some(
+                BTreeMap::from([
+                    // Machines, not pods: backup/restore pods must neither count as machines nor be
+                    // refused because the account already runs its maximum of machines.
+                    (
+                        MACHINE_COUNT_QUOTA.to_string(),
+                        Quantity(max_machines.to_string()),
                     ),
-                ),
-            ])),
+                    // No `persistentvolumeclaims` quota: kept volumes of deleted machines would count
+                    // against it and block creating a new machine (cluster test R4). The machine count
+                    // is enforced by the StatefulSet count here and by the portal (`maxMachines`);
+                    // kept volumes expire by `FLEET_RETENTION_VOLUMES`.
+                ])
+                .into_iter()
+                // safety net behind the portal's per-machine maximums
+                .chain(quota_limits(account, cfg, overhead))
+                .collect(),
+            ),
             ..Default::default()
         }),
         ..Default::default()
@@ -657,7 +688,7 @@ spec:
     #[test]
     fn secrets_role_binding_binds_only_the_controller() {
         assert!(
-            desired(&account(None), None, &cfg())
+            desired(&account(None), None, &cfg(), QuotaOverhead::default())
                 .secrets_role_binding
                 .is_none()
         );
@@ -671,7 +702,7 @@ spec:
             ("FLEET_CONTROLLER_SERVICE_ACCOUNT", "fleet-controller"),
         ])
         .unwrap();
-        let rb = desired(&account(None), None, &c)
+        let rb = desired(&account(None), None, &c, QuotaOverhead::default())
             .secrets_role_binding
             .unwrap();
         assert_eq!(rb.metadata.namespace.as_deref(), Some("fleet-alice"));
@@ -687,7 +718,7 @@ spec:
 
     #[test]
     fn namespace_is_labelled_and_not_owned() {
-        let o = desired(&account(None), None, &cfg());
+        let o = desired(&account(None), None, &cfg(), QuotaOverhead::default());
         let md = &o.namespace.metadata;
         assert_eq!(md.name.as_deref(), Some("fleet-alice"));
         let l = md.labels.as_ref().unwrap();
@@ -699,7 +730,12 @@ spec:
 
     #[test]
     fn owned_objects_point_to_the_account() {
-        let o = desired(&account(None), Some(b"mul_x"), &cfg());
+        let o = desired(
+            &account(None),
+            Some(b"mul_x"),
+            &cfg(),
+            QuotaOverhead::default(),
+        );
         let s = o.key_secret.unwrap();
         assert_eq!(s.metadata.namespace.as_deref(), Some("fleet-alice"));
         assert_eq!(s.data.unwrap()["MULTICA_TOKEN"].0, b"mul_x");
@@ -715,7 +751,12 @@ spec:
     #[test]
     fn quota_follows_limits() {
         let hard = |o: AccountObjects| o.quota.spec.unwrap().hard.unwrap();
-        let h = hard(desired(&account(None), None, &cfg()));
+        let h = hard(desired(
+            &account(None),
+            None,
+            &cfg(),
+            QuotaOverhead::default(),
+        ));
         // machines are StatefulSets; backup/restore pods are not counted as machines
         assert_eq!(h[MACHINE_COUNT_QUOTA].0, "3");
         assert!(!h.contains_key("pods"));
@@ -724,7 +765,12 @@ spec:
         // backups off: 3 × (16 CPU + 1 overhead headroom), 3 × (64Gi + 2Gi)
         assert_eq!(h["limits.cpu"].0, "51000m");
         assert_eq!(h["limits.memory"].0, (3 * 66 * GI).to_string());
-        let h = hard(desired(&account(Some(5)), None, &cfg()));
+        let h = hard(desired(
+            &account(Some(5)),
+            None,
+            &cfg(),
+            QuotaOverhead::default(),
+        ));
         assert_eq!(h[MACHINE_COUNT_QUOTA].0, "5");
     }
 
@@ -743,7 +789,13 @@ spec:
 
     #[test]
     fn quota_reserves_one_backup_pod_per_machine() {
-        let hard = |c: &Config, n| desired(&account(Some(n)), None, c).quota.spec.unwrap().hard;
+        let hard = |c: &Config, n| {
+            desired(&account(Some(n)), None, c, QuotaOverhead::default())
+                .quota
+                .spec
+                .unwrap()
+                .hard
+        };
         let h = hard(&backup_cfg(&[]), 2).unwrap();
         // 2 × (8 + 1 overhead + 2 backup) CPU, 2 × (14Gi + 2Gi + 2Gi)
         assert_eq!(h["limits.cpu"].0, "22000m");
@@ -757,12 +809,56 @@ spec:
         assert_eq!(h["limits.memory"].0, (16 * GI).to_string());
     }
 
+    /// HOME-124: the quota reserves the RuntimeClass overhead, never less than 2 GiB / 1 core.
+    #[test]
+    fn quota_uses_the_runtime_class_overhead() {
+        use crate::overhead::QuotaOverhead;
+        use k8s_openapi::api::node::v1::{Overhead, RuntimeClass};
+        let c = backup_cfg(&[("FLEET_MAX_MACHINE_MEMORY_LIMIT", "12Gi")]);
+        let rc = |mem: &str| RuntimeClass {
+            handler: "kata-qemu".into(),
+            overhead: Some(Overhead {
+                pod_fixed: Some(BTreeMap::from([
+                    ("memory".to_string(), Quantity(mem.into())),
+                    ("cpu".to_string(), Quantity("250m".into())),
+                ])),
+            }),
+            ..Default::default()
+        };
+        let memory = |o: QuotaOverhead| {
+            let h = desired(&account(Some(1)), None, &c, o)
+                .quota
+                .spec
+                .unwrap()
+                .hard
+                .unwrap();
+            (h["limits.memory"].0.clone(), h["limits.cpu"].0.clone())
+        };
+        // 12Gi + 2560Mi + 2Gi backup = 16.5 GiB; cpu stays 8 + 1 + 2
+        let big = rc("2560Mi");
+        assert_eq!(
+            memory(QuotaOverhead::of([&big])),
+            (((33 * GI) / 2).to_string(), "11000m".into())
+        );
+        // 1280Mi is below the 2 GiB minimum: still 16 GiB
+        let small = rc("1280Mi");
+        assert_eq!(
+            memory(QuotaOverhead::of([&small])),
+            ((16 * GI).to_string(), "11000m".into())
+        );
+        // RuntimeClass unreadable: the minimum
+        assert_eq!(
+            memory(QuotaOverhead::of([])),
+            ((16 * GI).to_string(), "11000m".into())
+        );
+    }
+
     /// The case that broke a plain limit of 1: one machine at its maximum, with a backup running,
     /// and the machine pod recreated (restart) while the backup pod still runs.
     #[test]
     fn limit_of_one_fits_a_machine_and_a_running_backup() {
         let c = backup_cfg(&[]);
-        let h = desired(&account(Some(1)), None, &c)
+        let h = desired(&account(Some(1)), None, &c, QuotaOverhead::default())
             .quota
             .spec
             .unwrap()
@@ -791,7 +887,7 @@ spec:
             ("FLEET_HANDOFF_PVC_LABELS", "backup=daily"),
         ])
         .unwrap();
-        let o = desired(&account(None), None, &c);
+        let o = desired(&account(None), None, &c, QuotaOverhead::default());
         let pvc = o.handoff_pvc.as_ref().unwrap();
         assert_eq!(pvc.metadata.name.as_deref(), Some(api::HANDOFF_PVC));
         assert_eq!(pvc.metadata.namespace.as_deref(), Some("fleet-alice"));
@@ -816,7 +912,9 @@ spec:
             ("FLEET_STORAGE_CLASS", "rbd"),
         ])
         .unwrap();
-        let pvc = desired(&account(None), None, &c).handoff_pvc.unwrap();
+        let pvc = desired(&account(None), None, &c, QuotaOverhead::default())
+            .handoff_pvc
+            .unwrap();
         assert_eq!(pvc.metadata.name.as_deref(), Some(api::HANDOFF_PVC_RWO));
         let spec = pvc.spec.unwrap();
         assert_eq!(
@@ -835,7 +933,7 @@ spec:
                 ("FLEET_HANDOFF_MODE", mode.as_str()),
             ])
             .unwrap();
-            let got = desired(&account(None), None, &c).handoff_pvc;
+            let got = desired(&account(None), None, &c, QuotaOverhead::default()).handoff_pvc;
             assert_eq!(
                 got.and_then(|p| p.metadata.name).as_deref(),
                 pvc,
@@ -858,7 +956,7 @@ spec:
             ),
         ])
         .unwrap();
-        let o = desired(&account(None), None, &cfg);
+        let o = desired(&account(None), None, &cfg, QuotaOverhead::default());
         let md = &o.namespace.metadata;
         let l = md.labels.as_ref().unwrap();
         assert_eq!(l["team"], "a");
@@ -872,13 +970,13 @@ spec:
 
     #[test]
     fn namespace_without_extra_annotations() {
-        let o = desired(&account(None), None, &cfg());
+        let o = desired(&account(None), None, &cfg(), QuotaOverhead::default());
         assert!(o.namespace.metadata.annotations.is_none());
     }
 
     #[test]
     fn backup_egress_only_when_configured() {
-        let o = desired(&account(None), None, &cfg());
+        let o = desired(&account(None), None, &cfg(), QuotaOverhead::default());
         assert!(
             !o.network_policies
                 .iter()
@@ -892,7 +990,7 @@ spec:
             ),
         ])
         .unwrap();
-        let o = desired(&account(None), None, &cfg);
+        let o = desired(&account(None), None, &cfg, QuotaOverhead::default());
         let np = o
             .network_policies
             .iter()
@@ -927,7 +1025,7 @@ spec:
 
     #[test]
     fn network_policies_default_deny() {
-        let o = desired(&account(None), None, &cfg());
+        let o = desired(&account(None), None, &cfg(), QuotaOverhead::default());
         let names: Vec<_> = o
             .network_policies
             .iter()
@@ -945,7 +1043,7 @@ spec:
             ("FLEET_SYSTEM_NAMESPACE", "agents-system"),
         ])
         .unwrap();
-        let o = desired(&account(None), None, &c);
+        let o = desired(&account(None), None, &c, QuotaOverhead::default());
         let from = o.network_policies[1]
             .spec
             .as_ref()

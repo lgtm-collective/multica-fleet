@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use api::machine::RuntimeRef;
+use api::machine::{OverheadRecreate, RuntimeRef};
 use api::{
     Account, Condition, MACHINE_LABEL, Machine, MachinePhase, MachineProfile, MachineProfileSpec,
     MachineStatus,
@@ -18,8 +18,10 @@ use futures::StreamExt;
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::core::v1::{Container, PersistentVolumeClaim, Pod, Secret, Service};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
+use k8s_openapi::api::node::v1::RuntimeClass;
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::jiff::Timestamp;
-use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams, Preconditions};
 use kube::runtime::WatchStreamExt;
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::finalizer::{Event, finalizer};
@@ -37,6 +39,7 @@ use crate::machine::{
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
 use crate::metrics::{MachineMetrics, unix_of};
+use crate::overhead::QuotaOverhead;
 
 /// Name of the machine's container in the pod template.
 const MAIN_CONTAINER: &str = "machine";
@@ -91,6 +94,17 @@ pub async fn run(ctx: Arc<Ctx>) {
         watcher(Api::<Account>::all(client), watcher::Config::default())
             .touched_objects()
             .filter_map(|r| async move { r.ok().map(|_| ()) }),
+    )
+    // a changed RuntimeClass overhead never reaches existing pods: recreate idle ones (HOME-124);
+    // backoff: a missing RBAC rule must not turn the watch into a busy loop
+    .reconcile_all_on(
+        watcher(
+            Api::<RuntimeClass>::all(ctx.client.clone()),
+            watcher::Config::default(),
+        )
+        .default_backoff()
+        .touched_objects()
+        .filter_map(|r| async move { r.ok().map(|_| ()) }),
     )
     .with_config(crate::controller_config())
     .shutdown_on_signal()
@@ -254,6 +268,9 @@ pub fn observe(
             .map(|t| duration_since(t, now)),
         starting_for,
         update_slot_free: slot_free,
+        // set by the caller (RuntimeClass and quota)
+        overhead_outdated: false,
+        overhead_quota_ready: false,
     }
 }
 
@@ -333,6 +350,104 @@ pub fn pending_changes(current: &StatefulSet, wanted: &StatefulSet) -> Vec<Strin
 
 /// The machine's profile: profiles are declarative, admin-managed resources in the system
 /// namespace only.
+/// The pod's overhead compared with its RuntimeClass (fixed at pod creation, see
+/// [`crate::overhead`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverheadCheck {
+    /// RuntimeClass of the pod.
+    pub runtime_class: String,
+    /// `(pod, RuntimeClass)` overhead, formatted, when they differ.
+    pub drift: Option<(String, String)>,
+    /// The controller already deleted a pod for this overhead and the current pod still differs:
+    /// do not delete again (no loop when Kubernetes does not apply the value).
+    pub not_applied: bool,
+    /// The pod has the RuntimeClass's overhead: a recorded recreation is done.
+    pub current: bool,
+}
+
+/// `rc` is the pod's RuntimeClass (`None`: missing or unreadable, then nothing happens).
+pub fn overhead_check(
+    pod: Option<&Pod>,
+    rc: Option<&RuntimeClass>,
+    prev: Option<&OverheadRecreate>,
+) -> OverheadCheck {
+    let Some(pod) = pod.filter(|p| p.metadata.deletion_timestamp.is_none()) else {
+        return OverheadCheck::default();
+    };
+    let spec = pod.spec.as_ref();
+    let runtime_class = spec
+        .and_then(|s| s.runtime_class_name.clone())
+        .unwrap_or_default();
+    let Some(rc) = rc.filter(|_| !runtime_class.is_empty()) else {
+        return OverheadCheck {
+            runtime_class,
+            ..Default::default()
+        };
+    };
+    let have = spec.and_then(|s| s.overhead.clone()).unwrap_or_default();
+    let drift = crate::overhead::drift(&have, Some(rc));
+    let uid = pod.metadata.uid.as_deref().unwrap_or_default();
+    let not_applied = drift
+        .as_ref()
+        .is_some_and(|(_, want)| prev.is_some_and(|r| r.pod_uid == uid || &r.overhead == want));
+    OverheadCheck {
+        runtime_class,
+        current: drift.is_none(),
+        drift,
+        not_applied,
+    }
+}
+
+/// The quota `hard` already holds `required` (a missing quota or entry limits nothing).
+pub fn quota_covers(
+    hard: Option<&std::collections::BTreeMap<String, Quantity>>,
+    required: &[(String, Quantity)],
+) -> bool {
+    let q = |v: &Quantity| api::config::parse_quantity(&v.0).unwrap_or(0.0);
+    required.iter().all(|(k, need)| {
+        hard.and_then(|h| h.get(k))
+            .is_none_or(|have| q(have) + 0.5 >= q(need))
+    })
+}
+
+/// Condition `PodOverhead` while the pod's overhead differs from its RuntimeClass.
+pub fn overhead_condition(
+    c: &OverheadCheck,
+    deleted: bool,
+    quota_ready: bool,
+) -> Option<Condition> {
+    let (have, want) = c.drift.as_ref()?;
+    let what = format!(
+        "pod overhead {have} differs from RuntimeClass {} ({want})",
+        c.runtime_class
+    );
+    let (reason, msg) = if c.not_applied {
+        (
+            "NotApplied",
+            format!(
+                "{what}, although the controller already recreated the pod for it; not recreated \
+                 again: check the RuntimeClass and admission webhooks"
+            ),
+        )
+    } else if deleted {
+        (
+            "Recreating",
+            format!("{what}: pod deleted, the StatefulSet recreates it"),
+        )
+    } else if !quota_ready {
+        (
+            "WaitingForQuota",
+            format!("{what}: waiting for the account quota to reserve the new overhead"),
+        )
+    } else {
+        (
+            "Outdated",
+            format!("{what}: the pod is recreated as soon as no task runs"),
+        )
+    };
+    Some(Condition::new("PodOverhead", false, reason, msg))
+}
+
 async fn load_profile(ctx: &Ctx, name: &str) -> Result<Option<MachineProfileSpec>, Error> {
     Ok(
         Api::<MachineProfile>::namespaced(ctx.client.clone(), &ctx.config.system_namespace)
@@ -822,7 +937,39 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         .items;
     let slot_free = update_slot_free(&all, &machine, cfg.machine_max_parallel_updates);
     let now = Timestamp::now();
-    let observed = observe(
+    // The pod's overhead is fixed at creation: compare it with its RuntimeClass (HOME-124).
+    let pod_class = pod
+        .as_ref()
+        .filter(|p| p.metadata.deletion_timestamp.is_none())
+        .and_then(|p| p.spec.as_ref())
+        .and_then(|s| s.runtime_class_name.clone());
+    let rc = match &pod_class {
+        Some(c) => crate::overhead::runtime_class(&ctx.client, c).await,
+        None => None,
+    };
+    let overhead = overhead_check(pod.as_ref(), rc.as_ref(), prev.overhead_recreate.as_ref());
+    let overhead_outdated = overhead.drift.is_some() && !overhead.not_applied;
+    // The new pod must fit the quota: the account controller raises it first.
+    let overhead_quota_ready = match (&rc, overhead_outdated) {
+        (Some(rc), true) => {
+            let required = crate::account::quota_limits(&account, cfg, QuotaOverhead::of([rc]));
+            let quota = Api::<k8s_openapi::api::core::v1::ResourceQuota>::namespaced(
+                ctx.client.clone(),
+                &ns,
+            )
+            .get_opt("fleet")
+            .await?;
+            quota_covers(
+                quota
+                    .as_ref()
+                    .and_then(|q| q.spec.as_ref())
+                    .and_then(|s| s.hard.as_ref()),
+                &required,
+            )
+        }
+        _ => false,
+    };
+    let mut observed = observe(
         current.as_ref(),
         pod.as_ref(),
         &agent,
@@ -830,6 +977,8 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         slot_free,
         now,
     );
+    observed.overhead_outdated = overhead_outdated;
+    observed.overhead_quota_ready = overhead_quota_ready;
     let force_stop = account.spec.blocked && account.spec.force_stop;
     let wanted = Wanted {
         hash: objs.hash.clone(),
@@ -891,6 +1040,45 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
             Err(e) => return Err(e.into()),
         }
     }
+
+    // Outdated pod overhead on an idle machine: delete the pod (exactly this one, by UID) so the
+    // StatefulSet creates it again with the RuntimeClass's overhead; the PVCs stay.
+    let mut overhead_recreate = if overhead.current {
+        None
+    } else {
+        prev.overhead_recreate.clone()
+    };
+    let mut overhead_deleted = false;
+    if plan.delete_pod
+        && let (Some(p), Some((have, want))) = (&pod, &overhead.drift)
+    {
+        let uid = p.metadata.uid.clone().unwrap_or_default();
+        let dp = DeleteParams {
+            preconditions: Some(Preconditions {
+                uid: Some(uid.clone()),
+                resource_version: None,
+            }),
+            ..Default::default()
+        };
+        match Api::<Pod>::namespaced(ctx.client.clone(), &ns)
+            .delete(&format!("{name}-0"), &dp)
+            .await
+        {
+            Ok(_) => {
+                info!(machine = %name, %ns, pod_overhead = %have, runtime_class_overhead = %want,
+                    "idle machine: pod deleted to apply the RuntimeClass overhead");
+                overhead_deleted = true;
+                overhead_recreate = Some(OverheadRecreate {
+                    pod_uid: uid,
+                    overhead: want.clone(),
+                });
+            }
+            // gone or already replaced: the next round looks at the new pod
+            Err(kube::Error::Api(e)) if e.code == 404 || e.code == 409 => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let overhead_cond = overhead_condition(&overhead, overhead_deleted, overhead_quota_ready);
 
     let volumes = crate::backup::selected_volumes(ctx, &name, &objs.pvcs);
     let restore = match &in_place {
@@ -983,6 +1171,13 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
             .active_tasks
             .map(|n| n.clamp(0, u32::MAX as i64) as u32),
         pending_changes: match (&current, waiting_pending) {
+            // only the overhead differs (the template is current)
+            (Some(_), true)
+                if overhead_outdated
+                    && observed.running_hash.as_deref() == Some(objs.hash.as_str()) =>
+            {
+                vec!["podOverhead".into()]
+            }
             (Some(cur), true) => pending_changes(cur, &objs.statefulset),
             _ => vec![],
         },
@@ -1001,6 +1196,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         conditions: {
             let mut c = vec![ready, storage];
             c.extend(data_mode_condition);
+            c.extend(overhead_cond);
             if let Some(r) = restore.as_ref().filter(|r| r.running()) {
                 c.push(Condition::new(
                     "Restore",
@@ -1014,6 +1210,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         observed_generation: machine.meta().generation,
         backups,
         restore,
+        overhead_recreate,
     };
     write_status(ctx, &machine, &status).await?;
 
@@ -1764,5 +1961,126 @@ spec:
         assert!(msg.contains("runtime r1") && msg.contains("runtime r2"));
         let c = runtime_delete_condition(&[("r1".into(), api_err(403))]);
         assert_eq!(c.reason.as_deref(), Some("RuntimeDeleteFailed"));
+    }
+
+    fn overhead_pod(uid: &str, memory: &str) -> Pod {
+        serde_yaml::from_str(&format!(
+            "metadata: {{name: web-0, uid: {uid}}}\n\
+             spec:\n  runtimeClassName: kata-qemu\n  containers: []\n  \
+             overhead: {{cpu: '1', memory: {memory}}}"
+        ))
+        .unwrap()
+    }
+
+    fn kata(memory: &str) -> RuntimeClass {
+        serde_yaml::from_str(&format!(
+            "metadata: {{name: kata-qemu}}\nhandler: kata\n\
+             overhead: {{podFixed: {{cpu: 1000m, memory: {memory}}}}}"
+        ))
+        .unwrap()
+    }
+
+    /// HOME-124: delete once per pod and value; the new pod with the new overhead ends it.
+    #[test]
+    fn overhead_drift_recreates_once() {
+        let old = overhead_pod("u1", "1280Mi");
+        let rc = kata("2560Mi");
+        let c = overhead_check(Some(&old), Some(&rc), None);
+        assert_eq!(c.runtime_class, "kata-qemu");
+        assert_eq!(
+            c.drift,
+            Some((
+                "cpu=1, memory=1280Mi".into(),
+                "cpu=1000m, memory=2560Mi".into()
+            ))
+        );
+        assert!(!c.not_applied && !c.current);
+        let cond = overhead_condition(&c, false, true).unwrap();
+        assert_eq!(cond.reason.as_deref(), Some("Outdated"));
+        let msg = cond.message.unwrap();
+        assert!(msg.contains("1280Mi") && msg.contains("2560Mi"), "{msg}");
+        assert_eq!(
+            overhead_condition(&c, false, false)
+                .unwrap()
+                .reason
+                .as_deref(),
+            Some("WaitingForQuota")
+        );
+        assert_eq!(
+            overhead_condition(&c, true, true)
+                .unwrap()
+                .reason
+                .as_deref(),
+            Some("Recreating")
+        );
+
+        // after the deletion: the same pod is not deleted again …
+        let rec = OverheadRecreate {
+            pod_uid: "u1".into(),
+            overhead: "cpu=1000m, memory=2560Mi".into(),
+        };
+        assert!(overhead_check(Some(&old), Some(&rc), Some(&rec)).not_applied);
+        // … nor its terminating self (nothing to look at)
+        let mut terminating = old.clone();
+        terminating.metadata.deletion_timestamp = Some(Time(Timestamp::now()));
+        assert_eq!(
+            overhead_check(Some(&terminating), Some(&rc), Some(&rec)),
+            OverheadCheck::default()
+        );
+        // the new pod has the new overhead: done, the record is cleared
+        let new = overhead_pod("u2", "2.5Gi");
+        let c = overhead_check(Some(&new), Some(&rc), Some(&rec));
+        assert!(c.current && c.drift.is_none());
+        assert_eq!(overhead_condition(&c, false, true), None);
+        // a new pod that still differs for the same value: no loop
+        let again = overhead_pod("u2", "1280Mi");
+        let c = overhead_check(Some(&again), Some(&rc), Some(&rec));
+        assert!(c.not_applied);
+        assert_eq!(
+            overhead_condition(&c, false, true)
+                .unwrap()
+                .reason
+                .as_deref(),
+            Some("NotApplied")
+        );
+        // the RuntimeClass changed again: a new value may recreate once more
+        let c = overhead_check(Some(&again), Some(&kata("3Gi")), Some(&rec));
+        assert!(c.drift.is_some() && !c.not_applied);
+    }
+
+    #[test]
+    fn overhead_without_runtime_class_does_nothing() {
+        let pod = overhead_pod("u1", "1280Mi");
+        let c = overhead_check(Some(&pod), None, None);
+        assert!(c.drift.is_none() && !c.current);
+        assert_eq!(overhead_condition(&c, false, true), None);
+        assert_eq!(
+            overhead_check(None, Some(&kata("2560Mi")), None),
+            OverheadCheck::default()
+        );
+        // same value, other notation
+        let c = overhead_check(Some(&pod), Some(&kata("1.25Gi")), None);
+        assert!(c.current && c.drift.is_none());
+    }
+
+    #[test]
+    fn overhead_waits_for_the_raised_quota() {
+        let q = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, Quantity> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), Quantity(v.to_string())))
+                .collect()
+        };
+        let required = [
+            ("limits.cpu".to_string(), Quantity("11000m".into())),
+            ("limits.memory".to_string(), Quantity("16.5Gi".into())),
+        ];
+        let old = q(&[("limits.cpu", "11000m"), ("limits.memory", "16Gi")]);
+        assert!(!quota_covers(Some(&old), &required));
+        let raised = q(&[("limits.cpu", "11"), ("limits.memory", "17716740096")]);
+        assert!(quota_covers(Some(&raised), &required));
+        // no quota limits nothing
+        assert!(quota_covers(None, &required));
+        assert!(quota_covers(Some(&q(&[("pods", "3")])), &required));
     }
 }

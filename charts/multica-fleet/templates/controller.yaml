@@ -54,6 +54,11 @@ rules:
   - apiGroups: ["", events.k8s.io]
     resources: [events]
     verbs: [create, patch]
+  # pod overhead of the machines' RuntimeClasses: account quota and recreating pods whose
+  # overhead is outdated (HOME-124)
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: [get, list, watch]
   {{- if .Values.backup.forgetOnDelete }}
   # forget Jobs (backup.forgetOnDelete)
   - apiGroups: [batch]

@@ -20,6 +20,7 @@ use serde_json::json;
 use tracing::{info, warn};
 
 use crate::account::{Admin, KEY_SECRET, KEY_SOURCE_FIELD, MANAGER, copies, desired};
+use crate::overhead::QuotaOverhead;
 
 pub const FINALIZER: &str = "fleet.multica-community.github.io/account";
 
@@ -316,6 +317,17 @@ pub async fn run(ctx: Arc<Ctx>) {
             .touched_objects()
             .filter_map(|r| async move { r.ok().map(|_| ()) }),
         )
+        // a changed RuntimeClass overhead changes every account's quota (HOME-124); backoff: a
+        // missing RBAC rule must not turn the watch into a busy loop
+        .reconcile_all_on(
+            watcher(
+                Api::<k8s_openapi::api::node::v1::RuntimeClass>::all(client.clone()),
+                watcher::Config::default(),
+            )
+            .default_backoff()
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+        )
         // collapse the burst after creation (finalizer, status, owned objects, quota status)
         .with_config(crate::controller_config())
         .shutdown_on_signal()
@@ -405,7 +417,9 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
         None
     };
 
-    let objs = desired(account, token.as_deref(), &ctx.config);
+    // The quota reserves the largest pod overhead of the machines' RuntimeClasses (HOME-124).
+    let overhead = QuotaOverhead::of(&crate::overhead::machine_runtime_classes(ctx).await);
+    let objs = desired(account, token.as_deref(), &ctx.config, overhead);
     Api::<Namespace>::all(client.clone())
         .patch(&ns, &ssa(), &Patch::Apply(&objs.namespace))
         .await?;

@@ -8,6 +8,7 @@ pub mod machine;
 pub mod machine_controller;
 pub mod machine_state;
 pub mod metrics;
+pub mod overhead;
 pub mod skillset_controller;
 
 /// Shared state of the reconcile loops.

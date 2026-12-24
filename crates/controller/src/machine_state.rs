@@ -36,6 +36,11 @@ pub struct Observed {
     pub starting_for: Option<Duration>,
     /// Another update may start now (`FLEET_MACHINE_MAX_PARALLEL_UPDATES`).
     pub update_slot_free: bool,
+    /// The pod's `spec.overhead` differs from its RuntimeClass (fixed at pod creation): the pod
+    /// must be recreated, but only while no task runs.
+    pub overhead_outdated: bool,
+    /// The account quota already reserves the new overhead, so a recreated pod is admitted.
+    pub overhead_quota_ready: bool,
 }
 
 /// Inputs from the spec and installation.
@@ -62,6 +67,8 @@ pub struct Plan {
     pub pending: bool,
     /// Start counting the update wait now.
     pub start_waiting: bool,
+    /// Delete the pod so the StatefulSet recreates it (with the RuntimeClass's current overhead).
+    pub delete_pod: bool,
 }
 
 pub fn decide(o: &Observed, w: &Wanted) -> Plan {
@@ -137,6 +144,26 @@ pub fn decide(o: &Observed, w: &Wanted) -> Plan {
             phase: MachinePhase::UpdatePending,
             pending: true,
             start_waiting: o.waiting_for.is_none(),
+            ..Default::default()
+        };
+    }
+
+    if o.overhead_outdated {
+        // Never interrupt a task for this: no drain, no update timeout. The pod template is
+        // unchanged, so only deleting the pod makes the StatefulSet create one with the new
+        // overhead.
+        let not_serving = o.ready == 0 && !o.daemon_reachable;
+        if (idle || not_serving) && o.update_slot_free && o.overhead_quota_ready {
+            return Plan {
+                phase: MachinePhase::Restarting,
+                delete_pod: true,
+                pending: true,
+                ..Default::default()
+            };
+        }
+        return Plan {
+            phase: MachinePhase::UpdatePending,
+            pending: true,
             ..Default::default()
         };
     }
@@ -366,5 +393,82 @@ mod tests {
         );
         let p = decide(&paused, &wanted());
         assert_eq!((p.phase, p.apply), (MachinePhase::Starting, true));
+    }
+
+    fn outdated(active: i64) -> Observed {
+        Observed {
+            overhead_outdated: true,
+            overhead_quota_ready: true,
+            ..online(active)
+        }
+    }
+
+    #[test]
+    fn outdated_overhead_recreates_an_idle_pod() {
+        let p = decide(&outdated(0), &wanted());
+        assert_eq!(
+            p,
+            Plan {
+                phase: MachinePhase::Restarting,
+                delete_pod: true,
+                pending: true,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn outdated_overhead_never_interrupts_a_task() {
+        let waiting = Plan {
+            phase: MachinePhase::UpdatePending,
+            pending: true,
+            ..Default::default()
+        };
+        assert_eq!(decide(&outdated(1), &wanted()), waiting);
+        // not even after the update wait, and no drain
+        let long = Observed {
+            waiting_for: Some(Duration::from_secs(7 * 3600)),
+            ..outdated(1)
+        };
+        assert_eq!(decide(&long, &wanted()), waiting);
+        // unknown task count
+        let unknown = Observed {
+            active_tasks: None,
+            ..outdated(0)
+        };
+        assert_eq!(decide(&unknown, &wanted()), waiting);
+        // idle, but the quota does not reserve the new overhead yet / no update slot
+        let quota = Observed {
+            overhead_quota_ready: false,
+            ..outdated(0)
+        };
+        assert_eq!(decide(&quota, &wanted()), waiting);
+        let slot = Observed {
+            update_slot_free: false,
+            ..outdated(0)
+        };
+        assert_eq!(decide(&slot, &wanted()), waiting);
+        // the task ended: recreated
+        assert!(decide(&outdated(0), &wanted()).delete_pod);
+    }
+
+    #[test]
+    fn template_change_wins_over_outdated_overhead() {
+        // applying the new template replaces the pod anyway (with the new overhead)
+        let o = Observed {
+            running_hash: Some("old".into()),
+            ..outdated(0)
+        };
+        let p = decide(&o, &wanted());
+        assert!(p.apply && !p.delete_pod);
+        // a paused machine has no pod to recreate
+        let paused = decide(
+            &outdated(0),
+            &Wanted {
+                paused: true,
+                ..wanted()
+            },
+        );
+        assert!(!paused.delete_pod);
     }
 }

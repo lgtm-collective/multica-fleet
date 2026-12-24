@@ -112,8 +112,9 @@ machine:
     memoryLimit: 16Gi
   # Highest values a user may pick in the portal (FLEET_MAX_MACHINE_CPU_LIMIT,
   # FLEET_MAX_MACHINE_MEMORY_LIMIT, FLEET_MAX_STORAGE_DATA_SIZE); the account quota caps
-  # limits.cpu / limits.memory at maxMachinesPerUser × (these + pod overhead headroom of 1 CPU /
-  # 2Gi + backup.quotaHeadroom while backups are on).
+  # limits.cpu / limits.memory at maxMachinesPerUser × (these + pod overhead headroom +
+  # backup.quotaHeadroom while backups are on); the headroom is the largest overhead.podFixed of
+  # the machines' RuntimeClasses, at least 1 CPU / 2Gi.
   maximums:
     cpuLimit: "16"
     memoryLimit: 64Gi
