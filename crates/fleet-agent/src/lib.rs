@@ -277,8 +277,11 @@ pub struct DiskUsage {
     pub avail_bytes: u64,
 }
 
-/// Parses `df -B1 --output=target,size,used,avail` output.
+/// Parses `df -B1 --output=target,size,used,avail` output. A mount point appears once: when two
+/// requested paths are on the same volume (`/data` and `/data/docker` in the `home-data` and `single`
+/// storage layouts) `df` reports its mount point twice, the later row is dropped.
 pub fn parse_df(out: &str) -> Vec<DiskUsage> {
+    let mut seen = std::collections::HashSet::new();
     out.lines()
         .skip(1)
         .filter_map(|l| {
@@ -294,6 +297,7 @@ pub fn parse_df(out: &str) -> Vec<DiskUsage> {
                 avail_bytes: f[n - 1].parse().ok()?,
             })
         })
+        .filter(|d| seen.insert(d.path.clone()))
         .collect()
 }
 
@@ -441,7 +445,7 @@ mod tests {
 
     #[test]
     fn df_parsing() {
-        let out = "Mounted on        1B-blocks       Used      Avail\n/data   100 40 60\n/my dir 10 1 9\nbad\n";
+        let out = "Mounted on        1B-blocks       Used      Avail\n/data   100 40 60\n/my dir 10 1 9\nbad\n/data   100 40 60\n";
         let d = parse_df(out);
         assert_eq!(d.len(), 2);
         assert_eq!(

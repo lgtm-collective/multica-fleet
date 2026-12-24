@@ -167,6 +167,16 @@ impl DiskUsage {
     }
 }
 
+/// One meter per volume: older `fleet-agent`s report a mount point once per requested path, so
+/// `/data` came twice when Docker data is on the data volume (`home-data` / `single` layouts).
+pub fn dedup_disks(disks: Vec<DiskUsage>) -> Vec<DiskUsage> {
+    let mut seen = std::collections::HashSet::new();
+    disks
+        .into_iter()
+        .filter(|d| seen.insert(d.path.clone()))
+        .collect()
+}
+
 /// `1.5 GiB` style sizes.
 pub fn human(bytes: &u64) -> String {
     let mut v = *bytes as f64;
@@ -302,7 +312,8 @@ impl Portal {
         namespace: &str,
         machine: &str,
     ) -> Result<Vec<DiskUsage>, String> {
-        self.agent_get(namespace, machine, "/v1/disk").await
+        let disks: Vec<DiskUsage> = self.agent_get(namespace, machine, "/v1/disk").await?;
+        Ok(dedup_disks(disks))
     }
 
     /// Usage statistics of the machine (`GET /v1/usage` on `fleet-agent`): Claude Code usage
@@ -539,5 +550,18 @@ mod tests {
             avail_bytes: 150,
         };
         assert_eq!(d.percent(), 25);
+    }
+
+    #[test]
+    fn same_volume_is_one_meter() {
+        let d = |path: &str| DiskUsage {
+            path: path.into(),
+            size_bytes: 200,
+            used_bytes: 50,
+            avail_bytes: 150,
+        };
+        let out = dedup_disks(vec![d("/home/agent"), d("/data"), d("/data")]);
+        let paths: Vec<&str> = out.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(paths, ["/home/agent", "/data"]);
     }
 }

@@ -486,6 +486,11 @@ The audit log has its own page (`/audit`, admins) with filters for action and ac
 
 ## Workspaces and free space (machine page, tabs "Workspaces" and "Storage & files")
 
+- **Disk meters** (Storage & files): one meter per volume from `GET /v1/disk` (`df` of
+  `FLEET_AGENT_DISK_PATHS`, default `/home/agent,/data,/data/docker`). A mount point is shown once,
+  so the `split` layout has three meters (home, data, Docker), `home-data` and `single` two
+  (`/home/agent`, `/data`; Docker data is on `/data`). `fleet-agent` and the portal both drop
+  repeated mount points, so older agents are covered too.
 - **Workspaces**: `fleet-agent` lists the Multica workspace data on the machine (`GET /v1/workspaces`,
   `crates/fleet-agent/src/workspaces.rs`: size, last activity, in-use detection by processes,
   `/proc/locks` and recent changes)
