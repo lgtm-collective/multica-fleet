@@ -133,6 +133,9 @@ Isolation and storage:
   docker sizes (Docker share only while Docker is enabled): `/data` and `/home/agent` (subPath
   `home`) in Filesystem mode, or one block device formatted at `/data` with `/data/home`
   bind-mounted at `/home/agent` in Block mode; Docker data lives in `/data/docker` on that disk.
+  Opt-in `storage.layout: home-data` keeps `<machine>-home` and `<machine>-data` but drops the
+  Docker PVC: Docker data lives in `/data/docker` and the data PVC is sized data + docker, so
+  Docker has no storage limit of its own and shares the space with the workspaces.
   The default layout `split` keeps the three separate PVCs. Layout is installation-wide; changing it
   does not migrate existing PVCs. Per account, a shared ReadWriteMany `handoff` PVC is mounted at
   `/mnt/fleet-handoff` in all machines of `fleet-<account>` for session handoff bundles,
@@ -159,7 +162,7 @@ Isolation and storage:
   default). Defaults: cluster default / none — set `storage.storageClassName`,
   `storage.dockerStorageClassName` and `storage.handoffStorageClassName`. With
   `storage.dataVolumeMode: Block` the data volume needs a block-mode class too
-  (`storage.dataStorageClassName`). With `storage.layout: single` the one machine disk needs only
+  (`storage.dataStorageClassName`). With `storage.layout: home-data` or `single` the machine disks need only
   that RWO class (and the block-mode class when `dataVolumeMode: Block`); no separate Docker block
   class is used.
 - ~1 CPU / 4 GiB per idle machine (requests) plus up to 8 CPU / 16 GiB (limits) by default; 155 GiB of
@@ -261,7 +264,8 @@ kubectl create namespace <namespace>   # e.g. fleet-system
    machine:
      maximums: {cpuLimit: "16", memoryLimit: 64Gi, dataSize: 1Ti}  # caps users may pick
    storage:
-     # layout: single                       # optional: one disk for home+data+docker (default split)
+     # layout: home-data                    # optional: home + data, Docker inside data (default split)
+     # layout: single                       # optional: one disk for home+data+docker
      storageClassName: <rwo class>
      dockerStorageClassName: <block-mode class>
      # dataVolumeMode: Block                 # optional: /data as a block device (fast under Kata)

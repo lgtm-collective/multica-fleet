@@ -121,12 +121,15 @@ machine:
 
 storage:
   # Machine volume layout (`FLEET_STORAGE_LAYOUT`, installation-wide, applies to new machines' PVCs):
-  #   split    separate PVCs per machine: <machine>-home, <machine>-data, <machine>-docker (default)
+  #   split      separate PVCs per machine: <machine>-home, <machine>-data, <machine>-docker (default)
+  #   home-data  two PVCs: <machine>-home and <machine>-data; Docker data is /data/docker on the
+  #              data PVC (no docker PVC, no own Docker limit), sized data + docker while Docker
+  #              is enabled. No block-mode class for Docker needed.
   #   single   one <machine>-data PVC holding home, data and Docker data; its size is the sum of
   #            the sizes below (Docker included while enabled). In Block data mode the same disk is
   #            mounted at /data and its `home` directory at /home/agent; no separate Docker disk.
   # Changing the layout later does not migrate existing PVCs; backup/restore or recreate machines.
-  layout: split                   # FLEET_STORAGE_LAYOUT
+  layout: split                 # FLEET_STORAGE_LAYOUT
   storageClassName: ""          # FLEET_STORAGE_CLASS (home, data)
   dockerStorageClassName: ""    # FLEET_DOCKER_STORAGE_CLASS (must support volumeMode: Block)
   # How /data (task workspaces, temp dirs, repo cache) reaches Kata machines:

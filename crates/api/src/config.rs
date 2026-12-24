@@ -18,22 +18,30 @@ pub enum ReclaimPolicy {
 }
 
 /// Machine storage layout (`FLEET_STORAGE_LAYOUT`): `split` (default) gives a machine separate
-/// `home`, `data` and `docker` PVCs; `single` puts home, data and Docker data on one PVC.
+/// `home`, `data` and `docker` PVCs; `home-data` gives it `home` and `data` PVCs with Docker data
+/// on `data`; `single` puts home, data and Docker data on one PVC.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StorageLayout {
     #[default]
     Split,
+    HomeData,
     Single,
 }
 
 impl StorageLayout {
-    pub const ALL: [StorageLayout; 2] = [Self::Split, Self::Single];
+    pub const ALL: [StorageLayout; 3] = [Self::Split, Self::HomeData, Self::Single];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Split => "split",
+            Self::HomeData => "home-data",
             Self::Single => "single",
         }
+    }
+
+    /// Docker data on its own `docker` block PVC (`split`); otherwise it is `/data/docker`.
+    pub fn docker_disk(self) -> bool {
+        self == Self::Split
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -357,7 +365,7 @@ impl Config {
                 StorageLayout::parse(&v).ok_or(ConfigError::Invalid {
                     var: "FLEET_STORAGE_LAYOUT",
                     value: v,
-                    expected: "split or single",
+                    expected: "split, home-data or single",
                 })?
             },
             storage_reclaim_policy: match r
@@ -883,6 +891,12 @@ mod tests {
                 .unwrap()
                 .storage_layout,
             StorageLayout::Split
+        );
+        assert_eq!(
+            cfg(&[("FLEET_STORAGE_LAYOUT", "home-data")])
+                .unwrap()
+                .storage_layout,
+            StorageLayout::HomeData
         );
         assert!(matches!(
             cfg(&[("FLEET_STORAGE_LAYOUT", "raid5")]),

@@ -364,8 +364,8 @@ pub fn desired_keeping(
     {
         envs.push(env("FLEET_KATA_VM", "1"));
     }
-    // In the single-disk layout Docker lives under /data/docker on that disk; no separate device.
-    if !single_disk && profile.docker.enabled {
+    // Without a docker disk (layouts home-data, single) Docker lives under /data/docker.
+    if cfg.storage_layout.docker_disk() && profile.docker.enabled {
         envs.push(env("FLEET_DOCKER_DEVICE", DOCKER_DEVICE));
     }
     if data_block {
@@ -547,7 +547,7 @@ pub fn desired_keeping(
     if single_disk {
         claims.push(pvc(
             "data",
-            &eff.single_disk_size(profile.docker.enabled),
+            &eff.data_pvc_size(cfg.storage_layout, profile.docker.enabled),
             &data_storage_class(cfg),
             data_block,
         ));
@@ -569,7 +569,12 @@ pub fn desired_keeping(
     } else {
         claims.extend([
             pvc("home", &eff.home_size, &cfg.storage_class, false),
-            pvc("data", &eff.data_size, &data_storage_class(cfg), data_block),
+            pvc(
+                "data",
+                &eff.data_pvc_size(cfg.storage_layout, profile.docker.enabled),
+                &data_storage_class(cfg),
+                data_block,
+            ),
         ]);
         if data_block {
             devices.push(VolumeDevice {
@@ -577,7 +582,7 @@ pub fn desired_keeping(
                 device_path: DATA_DEVICE.into(),
             });
         }
-        if profile.docker.enabled {
+        if cfg.storage_layout.docker_disk() && profile.docker.enabled {
             claims.push(pvc(
                 "docker",
                 &eff.docker_size,
@@ -1143,6 +1148,65 @@ spec:
         assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), Some(DATA_DEVICE));
         assert_eq!(env_of(&o, "FLEET_HOME_ON_DATA"), Some(HOME_ON_DATA_DIR));
         assert_eq!(env_of(&o, "FLEET_DOCKER_DEVICE"), None);
+    }
+
+    #[test]
+    fn home_data_layout_puts_docker_on_data() {
+        let p = profile("image: img:1");
+        let a = account("{}");
+        let c = single_cfg(&[("FLEET_STORAGE_LAYOUT", "home-data")]);
+        let o = desired(&machine(""), &p, &a, &c);
+        let names: Vec<_> = o
+            .pvcs
+            .iter()
+            .map(|c| c.metadata.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["web-home", "web-data"]);
+        let size = |o: &MachineObjects| {
+            data_pvc(o)
+                .resources
+                .as_ref()
+                .unwrap()
+                .requests
+                .as_ref()
+                .unwrap()["storage"]
+                .0
+                .clone()
+        };
+        // data + docker; home keeps its own size
+        assert_eq!(size(&o), "150Gi");
+        assert!(
+            mounts(&o)
+                .iter()
+                .any(|m| m.name == "home" && m.mount_path == "/home/agent" && m.sub_path.is_none())
+        );
+        assert!(
+            mounts(&o)
+                .iter()
+                .any(|m| m.name == "data" && m.mount_path == "/data")
+        );
+        assert!(container(&o).volume_devices.is_none());
+        assert_eq!(env_of(&o, "FLEET_DOCKER_DEVICE"), None);
+        assert_eq!(env_of(&o, "FLEET_HOME_ON_DATA"), None);
+        assert_eq!(env_of(&o, "DIND_MODE"), Some("rootful"));
+
+        let no_docker = profile("image: img:1\ndocker: {enabled: false}");
+        assert_eq!(size(&desired(&machine(""), &no_docker, &a, &c)), "100Gi");
+
+        // Block mode: only the data device; Docker data is /data/docker on its ext4.
+        let bc = single_cfg(&[
+            ("FLEET_STORAGE_LAYOUT", "home-data"),
+            ("FLEET_DATA_VOLUME_MODE", "Block"),
+            ("FLEET_DATA_STORAGE_CLASS", "zvol"),
+        ]);
+        let o = desired(&machine(""), &p, &a, &bc);
+        assert_eq!(o.pvcs.len(), 2);
+        assert_eq!(data_pvc(&o).volume_mode.as_deref(), Some("Block"));
+        assert_eq!(device_paths(&o), [("data".into(), DATA_DEVICE.into())]);
+        assert!(mounts(&o).iter().any(|m| m.name == "home"));
+        assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), Some(DATA_DEVICE));
+        assert_eq!(env_of(&o, "FLEET_DOCKER_DEVICE"), None);
+        assert_eq!(env_of(&o, "FLEET_HOME_ON_DATA"), None);
     }
 
     fn block_cfg() -> Config {

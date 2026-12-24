@@ -465,7 +465,10 @@ pub fn choice(p: &MachineProfile, cfg: &api::Config) -> ProfileChoice {
         api::config::StorageLayout::Single => {
             format!("{} single disk", e.single_disk_size(p.spec.docker.enabled))
         }
-        api::config::StorageLayout::Split => format!("{} data", e.data_size),
+        api::config::StorageLayout::Split | api::config::StorageLayout::HomeData => format!(
+            "{} data",
+            e.data_pvc_size(cfg.storage_layout, p.spec.docker.enabled)
+        ),
     };
     let mut summary = format!(
         "{} CPU · {} · {} · {} parallel tasks",

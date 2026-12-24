@@ -89,6 +89,15 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
             api::config::StorageLayout::Split => {
                 format!("home {} · data {}", e.home_size, e.data_size)
             }
+            api::config::StorageLayout::HomeData if s.docker.enabled => format!(
+                "home {} · data {} (incl. docker {})",
+                e.home_size,
+                e.data_pvc_size(cfg.storage_layout, true),
+                e.docker_size
+            ),
+            api::config::StorageLayout::HomeData => {
+                format!("home {} · data {}", e.home_size, e.data_size)
+            }
         },
         name: p.name_any(),
         description: s.description.clone(),

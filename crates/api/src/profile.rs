@@ -549,6 +549,20 @@ impl Effective {
         }
         crate::config::sum_quantities(parts)
     }
+
+    /// Size of the `data` PVC in `layout`: `data` (split), data + docker while Docker is enabled
+    /// (home-data, Docker data on that volume), or the whole [`Self::single_disk_size`] (single).
+    pub fn data_pvc_size(&self, layout: crate::config::StorageLayout, docker: bool) -> String {
+        use crate::config::StorageLayout::*;
+        match layout {
+            Split => self.data_size.clone(),
+            HomeData if docker => {
+                crate::config::sum_quantities([self.data_size.as_str(), self.docker_size.as_str()])
+            }
+            HomeData => self.data_size.clone(),
+            Single => self.single_disk_size(docker),
+        }
+    }
 }
 
 pub fn effective(profile: &MachineProfileSpec, cfg: &crate::Config) -> Effective {
