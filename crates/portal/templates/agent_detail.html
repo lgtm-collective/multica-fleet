@@ -72,7 +72,7 @@
 
 <div data-tab-panel="env">
 <section class="card">
-  <div class="card-header"><div><h2>Environment variables</h2><p class="hint">All variables set for this agent's tasks. Later entries win: shared provider, subscription, then agent profiles in order. Credentials show as •••••••• until you press Reveal (each reveal is audited); shared-provider keys can never be revealed.</p></div><span class="count">{{ env.len() }}</span></div>
+  <div class="card-header"><div><h2>Environment variables</h2><p class="hint">All variables set for this agent's tasks. Later entries win: shared provider, subscription, then agent profiles in order. Credentials (subscription, secret profile variables and the shared-provider key) show as •••••••• until you press Reveal; each reveal is audited.</p></div><span class="count">{{ env.len() }}</span></div>
   {% if env.is_empty() %}
   <div class="empty-state"><h3>No environment variables set</h3><p>This agent gets none from a subscription, shared provider or agent profile.</p></div>
   {% else %}
@@ -83,7 +83,7 @@
     {% for v in env %}
       <tr>
         <td><code>{{ v.name }}</code></td>
-        <td>{% if v.hidden %}<span class="hint" data-env-value>••••••••{% if v.value.is_empty() %} (hidden){% endif %}</span>{% if !v.value.is_empty() %} <button type="button" class="secondary" data-env-reveal data-url="/agents/{{ agent.id }}/env-reveal" data-csrf="{{ user.csrf }}" data-ws="{{ ws }}" data-name="{{ v.name }}">Reveal</button>{% endif %}{% else %}<code class="wrap">{{ v.value }}</code>{% endif %}</td>
+        <td>{% if v.hidden %}<span class="hint" data-env-value>••••••••</span> <button type="button" class="secondary" data-env-reveal data-url="/agents/{{ agent.id }}/env-reveal" data-csrf="{{ user.csrf }}" data-ws="{{ ws }}" data-name="{{ v.name }}">Reveal</button>{% else %}<code class="wrap">{{ v.value }}</code>{% endif %}</td>
         <td>{% for s in v.sources %}<span class="tag">{{ s }}</span> {% endfor %}</td>
       </tr>
     {% endfor %}

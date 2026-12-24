@@ -634,6 +634,125 @@ async fn agent_detail_shows_effective_configuration() {
     assert!(body.contains("Coder"), "{body}");
 }
 
+/// Every masked variable has a Reveal button, and Reveal returns the value the task gets: the
+/// subscription value, a shared profile's secret variable and the shared provider key read from
+/// their Secrets (HOME-121).
+#[tokio::test]
+async fn env_reveal_returns_real_values_of_all_masked_variables() {
+    use base64::Engine;
+    let b64 = |v: &str| base64::engine::general_purpose::STANDARD.encode(v);
+    let mut web = common::machine("web", "Online", false, &[]);
+    web["status"]["runtimes"] = json!([{"id": "rt-1", "workspaceId": "ws-1"}]);
+    let k = common::kube_with(
+        vec![common::account("alice-1", ISSUER, "sub-1", "u1")],
+        vec![web],
+    )
+    .await;
+    let secret = |name: &str, data: serde_json::Value| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": name, "namespace": "fleet-system"},
+            "data": data
+        }))
+    };
+    for (name, data) in [
+        ("key-alice-1", json!({"token": b64("mul_key_1")})),
+        ("team", json!({"token": b64("team-secret")})),
+        ("gw", json!({"key": b64("gw-secret")})),
+        (
+            "envp-alice-1",
+            json!({
+                "sub_claude_max.json": b64(&json!({"harness": "claude", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}}).to_string()),
+                "docs.json": b64(&json!({"vars": {"Y": "y"}}).to_string()),
+                "agents.map": b64(&json!({"ag-1": {"subscription": "claude_max", "shared": "gateway", "profiles": ["teamenv", "user-docs"]}}).to_string())
+            }),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/api/v1/namespaces/fleet-system/secrets/{name}"
+            )))
+            .respond_with(secret(name, data))
+            .with_priority(1)
+            .mount(&k)
+            .await;
+    }
+    // the shared provider delivers its key from a Secret
+    Mock::given(method("GET"))
+        .and(path(
+            "/apis/fleet.multica-community.github.io/v1alpha1/namespaces/fleet-system/pisharedproviders",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "fleet.multica-community.github.io/v1alpha1",
+            "kind": "PiSharedProviderList", "metadata": {},
+            "items": [{
+                "apiVersion": "fleet.multica-community.github.io/v1alpha1",
+                "kind": "PiSharedProvider",
+                "metadata": {"name": "gateway", "namespace": "fleet-system"},
+                "spec": {"baseUrl": "https://llm.example/v1", "api": "openai-completions",
+                         "apiKeySecretRef": {"name": "gw", "key": "key"},
+                         "models": [{"id": "m"}]}
+            }]
+        })))
+        .with_priority(1)
+        .mount(&k)
+        .await;
+    let m = multica().await;
+    let s = Session::new(
+        "kanidm",
+        "sub-1",
+        "a@x",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    let page = Request::get("/agents/ag-1?ws=ws-1")
+        .header(header::COOKIE, cookie(&s))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), page).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    for name in [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "TEAM_TOKEN",
+        "FLEET_PI_GATEWAY_KEY",
+    ] {
+        assert!(
+            body.contains(&format!(r#"data-name="{name}">Reveal</button>"#)),
+            "{name}: {body}"
+        );
+    }
+    assert!(!body.contains("(hidden)"), "{body}");
+    for secret in [
+        "sk-ant-oat01-secret",
+        "team-secret",
+        "gw-secret",
+        "(Secret team/token)",
+    ] {
+        assert!(!body.contains(secret), "{secret}: {body}");
+    }
+    let reveal = |name: &str| {
+        post(
+            "/agents/ag-1/env-reveal",
+            &s,
+            &format!("ws=ws-1&name={name}"),
+        )
+    };
+    for (name, want) in [
+        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-secret"),
+        ("TEAM_TOKEN", "team-secret"),
+        ("FLEET_PI_GATEWAY_KEY", "gw-secret"),
+    ] {
+        let (st, _, body) = call(app(&k.uri(), &m.uri()), reveal(name)).await;
+        assert_eq!((st, body.as_str()), (StatusCode::OK, want), "{name}");
+    }
+    // plain variables are already on the page; unknown ones do not exist
+    for name in ["Y", "TEAM_URL", "NOPE"] {
+        let (st, _, _) = call(app(&k.uri(), &m.uri()), reveal(name)).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{name}");
+    }
+}
+
 /// The working agent's context window from its machine's fleet-agent: an inline meter in the
 /// list and a `context` event in the agent Activity tab (HOME-56).
 #[tokio::test]

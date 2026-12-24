@@ -38,6 +38,18 @@ pub fn for_agents(
     all: &[SharedAgentProfile],
     groups: &[String],
 ) -> BTreeMap<String, Value> {
+    for_agents_with(stored, all, groups, |r| Some(secret_placeholder(r)))
+}
+
+/// [`for_agents`] with the values of shared secret variables from `secret` (`None`: unset, as the
+/// controller leaves a variable whose Secret/key is missing); the Reveal of the agent detail page
+/// passes the real Secret values here.
+pub fn for_agents_with(
+    stored: &BTreeMap<String, Value>,
+    all: &[SharedAgentProfile],
+    groups: &[String],
+    secret: impl Fn(&api::SecretVarRef) -> Option<String>,
+) -> BTreeMap<String, Value> {
     let mut out: BTreeMap<String, Value> = stored
         .iter()
         .map(|(k, v)| {
@@ -50,7 +62,7 @@ pub fn for_agents(
         })
         .collect();
     for p in shared_agent_profile::allowed_profiles(all, groups) {
-        let mut doc = shared_agent_profile::profile_doc(&p.spec, |r| Some(secret_placeholder(r)));
+        let mut doc = shared_agent_profile::profile_doc(&p.spec, &secret);
         doc["secretVars"] = json!(p.spec.secret_vars.keys().collect::<Vec<_>>());
         doc["shared"] = json!(true);
         out.insert(p.name_any(), doc);

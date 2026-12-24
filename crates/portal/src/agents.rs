@@ -803,8 +803,11 @@ pub fn union_models(lists: &[&[ModelEntry]]) -> Vec<ModelEntry> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnvVarView {
     pub name: String,
+    /// The page's value; a shared provider key is empty there and a shared secret variable a
+    /// placeholder (Reveal reads the real value from its Secret).
     pub value: String,
-    /// Credential from a subscription or shared provider: the agent detail page never prints it.
+    /// Credential from a subscription, secret profile variable or shared provider: the agent
+    /// detail page masks it until the user presses Reveal.
     pub hidden: bool,
     pub sources: Vec<String>,
 }
@@ -838,7 +841,7 @@ pub fn effective_env(
     subscription: &str,
     shared: &str,
     profiles: &[String],
-    shared_key_var: Option<&str>,
+    shared_key: Option<(&str, &str)>,
 ) -> Vec<EnvVarView> {
     let mut out: BTreeMap<String, EnvVarView> = BTreeMap::new();
     let mut apply = |source: String, vars: BTreeMap<String, String>, hidden: bool| {
@@ -868,10 +871,10 @@ pub fn effective_env(
             }
         }
     };
-    if let Some(var) = shared_key_var {
+    if let Some((var, value)) = shared_key {
         apply(
             format!("shared provider {shared}"),
-            BTreeMap::from([(var.to_string(), String::new())]),
+            BTreeMap::from([(var.to_string(), value.to_string())]),
             true,
         );
     }
@@ -1235,8 +1238,8 @@ async fn detail(
     let shared_providers =
         crate::shared_providers::system_views(&shared_providers_all, &user.groups, false);
     let shared_missing = !shared.is_empty() && !shared_providers.iter().any(|v| v.name == shared);
-    let shared_key_var =
-        (!shared.is_empty() && !shared_missing).then(|| api::pi_shared_provider::key_var(&shared));
+    let shared_key_var = shared_key_ref(&shared_providers_all, &shared, &user.groups)
+        .map(|_| api::pi_shared_provider::key_var(&shared));
     let skillsets = effective_skillsets(&stored, &profiles);
     let group = group_of(&stored, &id);
     let user_groups = crate::groups::options(
@@ -1278,7 +1281,7 @@ async fn detail(
         &row.subscription,
         &row.shared,
         &row.profiles,
-        shared_key_var.as_deref(),
+        shared_key_var.as_deref().map(|v| (v, "")),
     );
     let env_names: Vec<String> = env.iter().map(|v| v.name.clone()).collect();
     let mut mcp_views = crate::secrets::visible_mcp(&all_mcp, &user.groups);
@@ -1321,8 +1324,27 @@ struct RevealForm {
     name: String,
 }
 
-/// Plain-text value of one hidden environment variable (subscription or secret profile variable)
-/// of an agent on the user's machines; the page asks for it when the user presses "Reveal".
+/// Secret reference of the key of shared provider `name` when the user's groups may use it and it
+/// delivers its key to tasks (`apiKeySecretRef` set: `FLEET_PI_<NAME>_KEY` in the task env).
+fn shared_key_ref<'a>(
+    providers: &'a [PiSharedProvider],
+    name: &str,
+    groups: &[String],
+) -> Option<&'a api::pi_shared_provider::PiSecretKeyRef> {
+    if name.is_empty() {
+        return None;
+    }
+    crate::shared_providers::find_allowed(providers, name, groups)?
+        .spec
+        .api_key_secret_ref
+        .as_ref()
+}
+
+/// Plain-text value of one masked environment variable (subscription variable, secret variable of
+/// a shared agent profile or the selected shared provider's key) of an agent on the user's
+/// machines; the page asks for it when the user presses "Reveal". Secret variables and the shared
+/// provider key are read from their Secrets in the system namespace, exactly as the controller
+/// hands them to the machine (which gets them anyway), so the value is what the task sees.
 async fn env_reveal(
     State(st): State<AppState>,
     User(user): User,
@@ -1337,14 +1359,15 @@ async fn env_reveal(
     let server = st.0.config.multica_server_url.clone();
     let acc = a.name_any();
     let c = client(&st, &a).await?;
-    let (fleet, stored, shared_profiles) = tokio::join!(
+    let (fleet, raw, shared_profiles, providers) = tokio::join!(
         fleet_runtimes(&st, &a),
         crate::secrets::load_profiles(&st, &acc),
         crate::shared_agent_profiles::all(&st),
+        crate::shared_providers::all(&st),
     );
     let fleet = fleet?;
-    let stored =
-        crate::shared_agent_profiles::for_agents(&stored?, &shared_profiles?, &user.groups);
+    let (raw, shared_profiles, providers) = (raw?, shared_profiles?, providers?);
+    let stored = crate::shared_agent_profiles::for_agents(&raw, &shared_profiles, &user.groups);
     let current = c
         .agents(&f.ws)
         .await
@@ -1358,11 +1381,68 @@ async fn env_reveal(
         ));
     };
     let (subscription, shared, profiles) = assignment_of(&stored, &id);
-    let value = effective_env(&stored, &subscription, &shared, &profiles, None)
+    // Secret references that can produce the requested variable: the selected shared provider's
+    // key and the secret variables of this name in the agent's shared profiles (only those the
+    // user's groups may use: `for_agents` lists no others).
+    let key_ref = shared_key_ref(&providers, &shared, &user.groups);
+    let key_var = key_ref.map(|_| api::pi_shared_provider::key_var(&shared));
+    let mut refs: Vec<(String, String)> = Vec::new();
+    if let Some(r) = key_ref.filter(|_| key_var.as_deref() == Some(f.name.as_str())) {
+        refs.push((r.name.clone(), r.key.clone()));
+    }
+    for p in api::shared_agent_profile::allowed_profiles(&shared_profiles, &user.groups) {
+        if !profiles.contains(&p.name_any()) {
+            continue;
+        }
+        if let Some(r) = p.spec.secret_vars.get(&f.name) {
+            refs.push((r.name.clone(), r.key.clone()));
+        }
+    }
+    let mut values: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    let mut secrets: BTreeMap<String, BTreeMap<String, k8s_openapi::ByteString>> = BTreeMap::new();
+    for (name, key) in refs {
+        if !secrets.contains_key(&name) {
+            let data = crate::secrets::api_(&st)
+                .get_opt(&name)
+                .await
+                .map_err(AppError::kube)?
+                .and_then(|s| s.data)
+                .unwrap_or_default();
+            secrets.insert(name.clone(), data);
+        }
+        let v = secrets[&name]
+            .get(&key)
+            .and_then(|v| String::from_utf8(v.0.clone()).ok());
+        values.insert((name, key), v);
+    }
+    // references not read above belong to other variables: keep their placeholders
+    let resolved =
+        crate::shared_agent_profiles::for_agents_with(&raw, &shared_profiles, &user.groups, |r| {
+            match values.get(&(r.name.clone(), r.key.clone())) {
+                Some(v) => v.clone(),
+                None => Some(crate::shared_agent_profiles::secret_placeholder(r)),
+            }
+        });
+    let key_value = key_ref.and_then(|r| {
+        values
+            .get(&(r.name.clone(), r.key.clone()))
+            .cloned()
+            .flatten()
+    });
+    let shared_key = match (&key_var, &key_value) {
+        (Some(var), Some(value)) => Some((var.as_str(), value.as_str())),
+        _ => None,
+    };
+    let value = effective_env(&resolved, &subscription, &shared, &profiles, shared_key)
         .into_iter()
-        .find(|v| v.name == f.name && v.hidden && !v.value.is_empty())
+        .find(|v| v.name == f.name && v.hidden)
         .map(|v| v.value)
-        .ok_or_else(|| AppError(StatusCode::NOT_FOUND, "No revealable variable.".into()))?;
+        .ok_or_else(|| {
+            AppError(
+                StatusCode::NOT_FOUND,
+                "No revealable variable (or its Secret is missing).".into(),
+            )
+        })?;
     st.0.audit
         .record(crate::audit::Audit::event(
             &user,
@@ -2589,7 +2669,7 @@ mod tests {
             "claude_max",
             "",
             &["p1".to_string()],
-            Some("FLEET_PI_GATEWAY_KEY"),
+            Some(("FLEET_PI_GATEWAY_KEY", "")),
         );
         let env = env
             .iter()

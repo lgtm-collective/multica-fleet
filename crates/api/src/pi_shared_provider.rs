@@ -3,8 +3,9 @@
 //! controller merges all providers the account's groups may use into the `providers` map of the Pi
 //! and OMP model catalogs in the account's agent-profiles Secret; the machine copies them to
 //! `~/.pi/agent/models.json` and `~/.omp/agent/models.yml` so the model picker and tasks see the
-//! configured models. The portal lists the providers (never their keys) so users can pick one on
-//! the Agents page; a selected provider's Secret key is delivered to its tasks as an env profile.
+//! configured models. The portal lists the providers (their keys only through the audited Reveal
+//! on the agent detail page) so users can pick one on the Agents page; a selected provider's
+//! Secret key is delivered to its tasks as an env profile.
 
 use std::collections::BTreeMap;
 
