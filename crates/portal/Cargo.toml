@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 plan-limits.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 k8s-openapi.workspace = true
 multica-client.workspace = true
 kube = { workspace = true, features = ["client", "rustls-tls"] }

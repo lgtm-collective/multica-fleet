@@ -10,7 +10,7 @@ plan-limits.workspace = true
 regex = "1"
 time = { version = "0.3.55", features = ["parsing"] }
 axum = { version = "0.8.9", features = ["ws"] }
-base64 = "0.22"
+base64 = "0.23"
 futures-util = { version = "0.3.34", features = ["sink"] }
 libc = "0.2"
 pty-process = { version = "0.5.4", features = ["async"] }
