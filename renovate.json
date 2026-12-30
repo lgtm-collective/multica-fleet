@@ -4,7 +4,6 @@
   "dependencyDashboard": {
     "enabled": true
   },
-  "schedule": ["on monday"],
   "automerge": true,
   "platformAutomerge": true,
   "prConcurrentLimit": 5,
