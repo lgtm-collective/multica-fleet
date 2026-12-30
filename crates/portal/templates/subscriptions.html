@@ -126,7 +126,7 @@
 </section>
 
 <section class="card">
-  <div class="card-header"><div><h2>Shared providers</h2><p class="hint">Provided by the admins (no subscription needed): pick one on the <a href="/agents">Agents</a> page for a Pi or Oh My Pi agent, then choose one of its models.</p></div><span class="count">{{ shared_providers.len() }}</span></div>
+  <div class="card-header"><div class="card-title"><h2>Shared providers</h2><details class="info"><summary aria-label="About shared providers" title="About shared providers"></summary><div class="info-pop" role="note"><p>Provided by the admins (no subscription needed): pick one on the <a href="/agents">Agents</a> page for a Pi or Oh My Pi agent, then choose one of its models.</p></div></details></div><span class="count">{{ shared_providers.len() }}</span></div>
   {% if shared_providers.is_empty() %}
   <div class="empty-state"><h3>No shared providers</h3><p>None are configured for your groups yet.</p></div>
   {% else %}

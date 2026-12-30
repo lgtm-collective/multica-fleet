@@ -65,8 +65,7 @@
 </section>
 
 <section class="card">
-  <div class="card-header"><h2>Fleet MCP servers</h2><span class="count">{{ system.len() }}</span></div>
-  <div class="card-body"><p class="hint">Configured by the admins (read-only).{% if user.admin %} As an admin you see all of them; {% else %} Only the ones available to you are shown. {% endif %}Pick them in an agent profile.</p></div>
+  <div class="card-header"><div class="card-title"><h2>Fleet MCP servers</h2><details class="info"><summary aria-label="About fleet mcp servers" title="About fleet mcp servers"></summary><div class="info-pop" role="note"><p>Configured by the admins (read-only).{% if user.admin %} As an admin you see all of them; {% else %} Only the ones available to you are shown. {% endif %}Pick them in an agent profile.</p></div></details></div><span class="count">{{ system.len() }}</span></div>
   {% if system.is_empty() %}
   <div class="empty-state"><h3>None available</h3></div>
   {% else %}

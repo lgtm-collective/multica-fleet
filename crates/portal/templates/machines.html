@@ -26,7 +26,7 @@
 
 {% if !kept.is_empty() %}
 <section class="card">
-  <div class="card-header"><div><h2>Kept volumes</h2><p class="hint">Volumes of deleted machines. They are deleted automatically when they expire; they never count against your machine limit.</p></div></div>
+  <div class="card-header"><div class="card-title"><h2>Kept volumes</h2><details class="info"><summary aria-label="About kept volumes" title="About kept volumes"></summary><div class="info-pop" role="note"><p>Volumes of deleted machines. They are deleted automatically when they expire; they never count against your machine limit.</p></div></details></div></div>
   <div class="table-wrap">
   <table class="machines">
     <thead><tr><th>Volume</th><th>Machine</th><th>Size</th><th>Deleted</th><th>Expires</th><th></th></tr></thead>

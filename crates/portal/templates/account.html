@@ -43,6 +43,7 @@
 
 <section class="card" id="retention">
   <div class="card-header"><h2>Task data cleanup</h2><small class="hint">how long the machines keep task data before the Multica daemon deletes it</small></div>
+  <div class="card-body stack">
   {% if retention_saved %}<div class="alert alert-ok" role="status"><p>Saved. Running machines use the new values with their next update.</p></div>{% endif %}
   {% if let Some(e) = retention_error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
   <form method="post" action="/account/retention" class="stack">
@@ -55,5 +56,6 @@
     <p class="hint">Durations like <code>7d</code>, <code>12h</code> or <code>30m</code>; leave empty for the installation value. You can only shorten them; when the admins lower a limit later, the lower value applies.</p>
     <div class="form-actions"><button type="submit">Save</button></div>
   </form>
+  </div>
 </section>
 {% endblock %}

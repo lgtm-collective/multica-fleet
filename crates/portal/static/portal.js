@@ -923,6 +923,24 @@
       .catch(function () { out.textContent = '(could not reveal)'; })
       .then(function () { b.disabled = false; });
   });
+  // --- (i) popovers of card titles -------------------------------------------------------------
+  // <details class="info">: one open at a time, closed by a click outside or Escape.
+  function closeInfos(except) {
+    document.querySelectorAll('details.info[open]').forEach(function (d) { if (d !== except) d.open = false; });
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target instanceof Element ? e.target : null;
+    closeInfos(t ? t.closest('details.info') : null);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var open = document.querySelector('details.info[open]');
+    if (!open) return;
+    closeInfos(null);
+    var s = open.querySelector('summary');
+    if (s) s.focus();
+  });
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

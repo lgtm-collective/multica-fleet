@@ -15,7 +15,7 @@
 
 {% if !subscriptions.is_empty() %}
 <section class="card">
-  <div class="card-header"><div><h2>Subscriptions</h2><p class="hint">Each credential key once; subscriptions sharing it are listed together.</p></div><span class="count">{{ subscriptions.len() }}</span></div>
+  <div class="card-header"><div class="card-title"><h2>Subscriptions</h2><details class="info"><summary aria-label="About subscriptions" title="About subscriptions"></summary><div class="info-pop" role="note"><p>Each credential key once; subscriptions sharing it are listed together.</p></div></details></div><span class="count">{{ subscriptions.len() }}</span></div>
   <ul class="item-list">
   {% for s in subscriptions %}
     <li class="item">

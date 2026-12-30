@@ -50,14 +50,14 @@
 </section>
 
 <section class="card">
-  <div class="card-header"><div><h2>Running now</h2><p class="hint">Agent CLIs on this machine, refreshed every 5 seconds. Follow a run in detail on the <a href="/agents">Agents</a> page.</p></div></div>
+  <div class="card-header"><div class="card-title"><h2>Running now</h2><details class="info"><summary aria-label="About running now" title="About running now"></summary><div class="info-pop" role="note"><p>Agent CLIs on this machine, refreshed every 5 seconds. Follow a run in detail on the <a href="/agents">Agents</a> page.</p></div></details></div></div>
   <div class="card-body" hx-get="/machines/{{ row.name }}/running" hx-trigger="load, every 5s" hx-swap="innerHTML" data-poll><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
 </section>
 </div>
 
 <div data-tab-panel="workspaces">
   <section class="card">
-    <div class="card-header"><div><h2>Workspaces</h2><p class="hint">Data of the Multica workspaces on this machine: one directory per workspace, one directory per task inside. Deleting frees space on this machine only — the workspace, its issues and agents stay in Multica. Directories in use are never deleted.</p></div></div>
+    <div class="card-header"><div class="card-title"><h2>Workspaces</h2><details class="info"><summary aria-label="About workspaces" title="About workspaces"></summary><div class="info-pop" role="note"><p>Data of the Multica workspaces on this machine: one directory per workspace, one directory per task inside. Deleting frees space on this machine only — the workspace, its issues and agents stay in Multica. Directories in use are never deleted.</p></div></details></div></div>
     {# scanned when the tab is first shown: it can take seconds #}
     <div hx-get="/machines/{{ row.name }}/workspaces" hx-trigger="intersect once" hx-swap="innerHTML"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Scanning…</p></div></div>
   </section>
@@ -80,7 +80,7 @@
   </section>
   {% if !backups.is_empty() %}
   <section class="card">
-    <div class="card-header"><div><h2>Backups</h2><p class="hint">Scheduled by the installation's backup tool. Restoring an existing volume is an admin task.</p></div></div>
+    <div class="card-header"><div class="card-title"><h2>Backups</h2><details class="info"><summary aria-label="About backups" title="About backups"></summary><div class="info-pop" role="note"><p>Scheduled by the installation's backup tool. Restoring an existing volume is an admin task.</p></div></details></div></div>
     <div class="card-body">
       <div class="table-wrap"><table class="machines"><thead><tr><th>Volume</th><th>Last backup</th><th>Result</th><th>Next</th><th>Restored from</th></tr></thead><tbody>
       {% for b in backups %}

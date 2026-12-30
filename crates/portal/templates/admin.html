@@ -28,7 +28,7 @@
 </nav>
 
 <section class="card" data-tab-panel="accounts">
-  <div class="card-header"><div><h2>Accounts</h2><p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p></div></div>
+  <div class="card-header"><div class="card-title"><h2>Accounts</h2><details class="info"><summary aria-label="About accounts" title="About accounts"></summary><div class="info-pop" role="note"><p>Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p></div></details></div></div>
   <div class="table-wrap">
   <table class="machines">
     <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th><th>Block</th></tr></thead>
@@ -102,7 +102,7 @@
 </section>
 
 <section class="card" data-tab-panel="profiles">
-  <div class="card-header"><div><h2>Machine profiles</h2><p class="hint">Declarative: manage <code>MachineProfile</code> resources in <code>fleet-system</code> with kubectl / GitOps (<code>kubectl -n fleet-system get machineprofiles</code>). The portal never writes them.</p></div><a class="button secondary" href="/profiles">Details</a></div>
+  <div class="card-header"><div class="card-title"><h2>Machine profiles</h2><details class="info"><summary aria-label="About machine profiles" title="About machine profiles"></summary><div class="info-pop" role="note"><p>Declarative: manage <code>MachineProfile</code> resources in <code>fleet-system</code> with kubectl / GitOps (<code>kubectl -n fleet-system get machineprofiles</code>). The portal never writes them.</p></div></details></div><a class="button secondary" href="/profiles">Details</a></div>
   <div class="table-wrap">
   <table class="machines">
     <thead><tr><th>Name</th><th>Image</th><th>Runtime class</th><th>Docker</th><th>State</th></tr></thead>
@@ -119,7 +119,7 @@
 </section>
 
 <section class="card" id="images" data-tab-panel="images">
-  <div class="card-header"><div><h2>Machine images</h2><p class="hint">Pulls a machine image onto every node now, so the next machine start or update does not wait for the download. One DaemonSet per image (<code>machine-image-prefetch-…</code> in <code>fleet-system</code>) keeps the image on the nodes; prefetch again after a new image was published.</p></div>
+  <div class="card-header"><div class="card-title"><h2>Machine images</h2><details class="info"><summary aria-label="About machine images" title="About machine images"></summary><div class="info-pop" role="note"><p>Pulls a machine image onto every node now, so the next machine start or update does not wait for the download. One DaemonSet per image (<code>machine-image-prefetch-…</code> in <code>fleet-system</code>) keeps the image on the nodes; prefetch again after a new image was published.</p></div></details></div>
     <div class="actions">
       <form method="post" action="/admin/prefetch/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">{% if prefetch.any_running() %}Prefetch all again{% else %}Prefetch all{% endif %}</button></form>
       {% if prefetch.any_running() %}<form method="post" action="/admin/prefetch/stop"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">Remove all</button></form>{% endif %}
@@ -138,7 +138,7 @@
 </section>
 
 <section class="card" data-tab-panel="mcp">
-  <div class="card-header"><div><h2>MCP servers</h2><p class="hint">Declarative: <code>McpServer</code> resources in <code>fleet-system</code> (<code>kubectl -n fleet-system get mcpservers</code>). Users in one of a server's groups can add it to their agent profiles; there is no MCP configuration in the web UI.</p></div><span class="count">{{ mcp.len() }}</span></div>
+  <div class="card-header"><div class="card-title"><h2>MCP servers</h2><details class="info"><summary aria-label="About mcp servers" title="About mcp servers"></summary><div class="info-pop" role="note"><p>Declarative: <code>McpServer</code> resources in <code>fleet-system</code> (<code>kubectl -n fleet-system get mcpservers</code>). Users in one of a server's groups can add it to their agent profiles; there is no MCP configuration in the web UI.</p></div></details></div><span class="count">{{ mcp.len() }}</span></div>
   <div class="table-wrap">
   <table class="machines">
     <thead><tr><th>Name</th><th>Type</th><th>Groups</th><th>Needs</th><th>State</th></tr></thead>

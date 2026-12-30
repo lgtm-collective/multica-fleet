@@ -72,7 +72,7 @@
 
 <div data-tab-panel="env">
 <section class="card">
-  <div class="card-header"><div><h2>Environment variables</h2><p class="hint">All variables set for this agent's tasks. Later entries win: shared provider, subscription, then agent profiles in order. Credentials (subscription, secret profile variables and the shared-provider key) show as •••••••• until you press Reveal; each reveal is audited.</p></div><span class="count">{{ env.len() }}</span></div>
+  <div class="card-header"><div class="card-title"><h2>Environment variables</h2><details class="info"><summary aria-label="About environment variables" title="About environment variables"></summary><div class="info-pop" role="note"><p>All variables set for this agent's tasks. Later entries win: shared provider, subscription, then agent profiles in order. Credentials (subscription, secret profile variables and the shared-provider key) show as •••••••• until you press Reveal; each reveal is audited.</p></div></details></div><span class="count">{{ env.len() }}</span></div>
   {% if env.is_empty() %}
   <div class="empty-state"><h3>No environment variables set</h3><p>This agent gets none from a subscription, shared provider or agent profile.</p></div>
   {% else %}
@@ -96,7 +96,7 @@
 
 <div data-tab-panel="mcp">
 <section class="card">
-  <div class="card-header"><div><h2>MCP servers</h2><p class="hint">Streamable-HTTP and stdio servers this agent's profiles pick, resolved from the servers available to your groups and your own servers. Placeholders are filled from the variables on the Environment variables tab.</p></div><span class="count">{{ mcp.len() }}</span></div>
+  <div class="card-header"><div class="card-title"><h2>MCP servers</h2><details class="info"><summary aria-label="About mcp servers" title="About mcp servers"></summary><div class="info-pop" role="note"><p>Streamable-HTTP and stdio servers this agent's profiles pick, resolved from the servers available to your groups and your own servers. Placeholders are filled from the variables on the Environment variables tab.</p></div></details></div><span class="count">{{ mcp.len() }}</span></div>
   {% if mcp.is_empty() %}
   <div class="empty-state"><h3>No MCP servers</h3><p>None of this agent's profiles names an MCP server.</p></div>
   {% else %}
@@ -118,7 +118,7 @@
 
 <div data-tab-panel="skills">
 <section class="card">
-  <div class="card-header"><div><h2>Skills</h2><p class="hint">Skill sets this agent's profiles pick. Their markdown skills are copied into the CLI's project skills directory at task start.</p></div><span class="count">{{ skills.len() }}</span></div>
+  <div class="card-header"><div class="card-title"><h2>Skills</h2><details class="info"><summary aria-label="About skills" title="About skills"></summary><div class="info-pop" role="note"><p>Skill sets this agent's profiles pick. Their markdown skills are copied into the CLI's project skills directory at task start.</p></div></details></div><span class="count">{{ skills.len() }}</span></div>
   {% if skills.is_empty() %}
   <div class="empty-state"><h3>No skill sets</h3><p>None of this agent's profiles picks a skill set.</p></div>
   {% else %}

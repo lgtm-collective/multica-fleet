@@ -25,6 +25,11 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
 | Admin | `/admin` | admin | all accounts (limits, shell, block/unblock; Block always force-stops), all machines (pause/delete; resume refused while the account is blocked; with `backup.restore.inPlaceObjects` also *Restore home…* (opens a dialog for the restore settings: as-of time and source) / *Cancel restore*, see `operations.md` → Restore in place), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
 
+Cards with a table or list show only their title; the description sits behind a small ⓘ next to
+the title (`<details class="info">`, opens a popover, works without JavaScript; `portal.js` closes it
+on a click outside or Escape). The Skills page fills exactly the viewport height on wide screens
+(the explorer and editor scroll inside).
+
 ## Identity and permissions
 
 Login is OIDC (discovery, authorization code + PKCE S256 + nonce, RS256/ES256, claims from the

@@ -65,8 +65,7 @@
 </section>
 
 <section class="card">
-  <div class="card-header"><h2>Shared groups</h2><span class="count">{{ system.len() }}</span></div>
-  <div class="card-body"><p class="hint">Configured by the admins (read-only).{% if user.admin %} As an admin you see all of them; {% else %} Only the ones available to you are shown. {% endif %}</p></div>
+  <div class="card-header"><div class="card-title"><h2>Shared groups</h2><details class="info"><summary aria-label="About shared groups" title="About shared groups"></summary><div class="info-pop" role="note"><p>Configured by the admins (read-only).{% if user.admin %} As an admin you see all of them; {% else %} Only the ones available to you are shown. {% endif %}</p></div></details></div><span class="count">{{ system.len() }}</span></div>
   {% if system.is_empty() %}
   <div class="empty-state"><h3>None available</h3></div>
   {% else %}
