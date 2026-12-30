@@ -205,11 +205,11 @@ RUN npm install --global --prefix /usr/local --no-fund --no-audit \
 
 # --- Agent CLIs (change almost daily, so near the end) ---------------------------------------------
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.353
+ARG CLAUDE_CODE_VERSION=2.1.358
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.179.0
+ARG CODEX_VERSION=0.180.0
 # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
-ARG PI_VERSION=1.10.0
+ARG PI_VERSION=1.12.0
 # Oh My Pi: the npm package needs Bun, so the standalone release binary instead (~280 MB)
 # renovate-digest: depName=can1357/oh-my-pi
 ARG OMP_VERSION=v19.6.0
