@@ -96,7 +96,7 @@ impl Condition {
 /// hex. Controller and portal derive it from the same key (`FLEET_AGENT_KEY_FILE`), so the portal
 /// never reads Secrets in user namespaces.
 pub fn agent_token(key: &[u8], namespace: &str, machine: &str) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
     mac.update(format!("{namespace}/{machine}").as_bytes());
     mac.finalize()
@@ -110,7 +110,7 @@ pub fn agent_token(key: &[u8], namespace: &str, machine: &str) -> String {
 /// values (the agent profile collision check) without ever seeing them. The portal keys it per
 /// session, so fingerprints cannot be compared across sessions.
 pub fn fingerprint(key: &[u8], value: &str) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
     mac.update(value.as_bytes());
     mac.finalize().into_bytes()[..8]
