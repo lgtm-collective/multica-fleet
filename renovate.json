@@ -7,7 +7,8 @@
   "schedule": ["before 12pm"],
   "automerge": true,
   "platformAutomerge": true,
-  "prConcurrentLimit": 5,
+  "prHourlyLimit": 20,
+  "prConcurrentLimit": 20,
   "packageRules": [
     {
       "description": "Rust crates: one PR for all minor/patch updates",
