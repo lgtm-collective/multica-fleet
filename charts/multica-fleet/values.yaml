@@ -98,6 +98,11 @@ machine:
   runtimeClass: kata-qemu  # FLEET_MACHINE_RUNTIME_CLASS
   kataRuntimeClasses: [kata-qemu]   # FLEET_MACHINE_KATA_RUNTIME_CLASSES
   maxMachinesPerUser: 3    # FLEET_DEFAULT_MAX_MACHINES_PER_USER
+  # FLEET_QUOTA_MACHINE_COUNT: the account quota also caps count/statefulsets.apps (= machines) at
+  # the account's maximum. false leaves it out (limits.cpu / limits.memory stay): an account at its
+  # limit then no longer keeps the quota at 100 % (kube-prometheus-stack's KubeQuotaFullyUsed), and
+  # the machine count is enforced only by the portal.
+  quotaMachineCount: true
   maxConcurrentTasks: 4    # FLEET_DEFAULT_MAX_CONCURRENT_TASKS
   # FLEET_DEFAULT_MIN_FREE_DISK_PERCENT (1-90): when a task starts and less than this share of a
   # machine's workspaces disk is free, fleet-agent deletes idle workspaces until it is free again

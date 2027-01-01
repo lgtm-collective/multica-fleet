@@ -99,6 +99,10 @@ pub struct Config {
     pub machine_runtime_class: String,
     pub machine_kata_runtime_classes: Vec<String>,
     pub default_max_machines_per_user: u32,
+    /// `FLEET_QUOTA_MACHINE_COUNT` (true): the account quota caps `count/statefulsets.apps` at the
+    /// account's maximum of machines. Off, only the portal enforces the machine count, so an account
+    /// at its limit does not keep the quota at 100 % (`KubeQuotaFullyUsed`).
+    pub quota_machine_count: bool,
     pub default_max_concurrent_tasks: u32,
     /// Free share of the workspaces disk (percent, 1–90) below which a machine's fleet-agent
     /// deletes idle workspaces when a task starts (`FLEET_DEFAULT_MIN_FREE_DISK_PERCENT`, 33).
@@ -331,6 +335,7 @@ impl Config {
             ),
             machine_runtime_class,
             default_max_machines_per_user: r.u32("FLEET_DEFAULT_MAX_MACHINES_PER_USER", 3)?,
+            quota_machine_count: r.bool("FLEET_QUOTA_MACHINE_COUNT", true)?,
             default_max_concurrent_tasks: r.u32("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", 4)?,
             default_min_free_disk_percent: {
                 let var = "FLEET_DEFAULT_MIN_FREE_DISK_PERCENT";
@@ -858,6 +863,7 @@ mod tests {
         assert_eq!(c.machine_runtime_class, "kata-qemu");
         assert_eq!(c.machine_kata_runtime_classes, ["kata-qemu"]);
         assert_eq!(c.default_max_machines_per_user, 3);
+        assert!(c.quota_machine_count);
         assert_eq!(c.default_max_concurrent_tasks, 4);
         assert_eq!(c.default_min_free_disk_percent, 33);
         assert_eq!(c.default_docker_prune_unused_days, 5);

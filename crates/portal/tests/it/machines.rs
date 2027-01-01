@@ -265,6 +265,25 @@ async fn limit_blocks_create() {
     assert!(body.contains("machine limit"));
 }
 
+/// HOME-143: without the quota's machine count the portal alone refuses a machine above the limit.
+#[tokio::test]
+async fn limit_blocks_create_without_quota_machine_count() {
+    let k = kube(vec![
+        common::machine("a", "Online", false, &[]),
+        common::machine("b", "Online", false, &[]),
+    ])
+    .await;
+    let s = alice();
+    let (st, _, body) = call(
+        app_cfg(&k.uri(), None, &[("FLEET_QUOTA_MACHINE_COUNT", "false")]),
+        post("/machines/new", &s, &format!("name=c&{FORM}")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("machine limit"));
+    assert!(common::applied(&k).await.is_empty());
+}
+
 #[tokio::test]
 async fn edit_and_actions() {
     let k = kube(vec![common::machine(

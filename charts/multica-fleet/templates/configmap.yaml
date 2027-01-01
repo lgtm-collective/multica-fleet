@@ -30,6 +30,7 @@ data:
     "FLEET_MACHINE_RUNTIME_CLASS" $v.machine.runtimeClass
     "FLEET_MACHINE_KATA_RUNTIME_CLASSES" (include "fleet.join" $v.machine.kataRuntimeClasses)
     "FLEET_DEFAULT_MAX_MACHINES_PER_USER" $v.machine.maxMachinesPerUser
+    "FLEET_QUOTA_MACHINE_COUNT" $v.machine.quotaMachineCount
     "FLEET_DEFAULT_MAX_CONCURRENT_TASKS" $v.machine.maxConcurrentTasks
     "FLEET_DEFAULT_MIN_FREE_DISK_PERCENT" $v.machine.minFreeDiskPercent
     "FLEET_DEFAULT_DOCKER_PRUNE_UNUSED_DAYS" $v.machine.dockerPruneUnusedDays

@@ -219,27 +219,28 @@ pub fn desired(
         ..Default::default()
     };
 
-    let max_machines = max_machines(account, cfg);
+    // Machines, not pods: backup/restore pods must neither count as machines nor be refused
+    // because the account already runs its maximum of machines. Optional
+    // (`FLEET_QUOTA_MACHINE_COUNT`): an account at its limit keeps this entry at 100 %, which
+    // fires `KubeQuotaFullyUsed`; off, only the portal (`maxMachines`) enforces the count. The
+    // server-side apply drops the entry from existing quotas, since the controller owns it.
+    // No `persistentvolumeclaims` quota: kept volumes of deleted machines would count against it
+    // and block creating a new machine (cluster test R4); they expire by `FLEET_RETENTION_VOLUMES`.
+    let machine_count = cfg.quota_machine_count.then(|| {
+        (
+            MACHINE_COUNT_QUOTA.to_string(),
+            Quantity(max_machines(account, cfg).to_string()),
+        )
+    });
     let quota = ResourceQuota {
         metadata: meta(account, "fleet"),
         spec: Some(ResourceQuotaSpec {
             hard: Some(
-                BTreeMap::from([
-                    // Machines, not pods: backup/restore pods must neither count as machines nor be
-                    // refused because the account already runs its maximum of machines.
-                    (
-                        MACHINE_COUNT_QUOTA.to_string(),
-                        Quantity(max_machines.to_string()),
-                    ),
-                    // No `persistentvolumeclaims` quota: kept volumes of deleted machines would count
-                    // against it and block creating a new machine (cluster test R4). The machine count
-                    // is enforced by the StatefulSet count here and by the portal (`maxMachines`);
-                    // kept volumes expire by `FLEET_RETENTION_VOLUMES`.
-                ])
-                .into_iter()
-                // safety net behind the portal's per-machine maximums
-                .chain(quota_limits(account, cfg, overhead))
-                .collect(),
+                machine_count
+                    .into_iter()
+                    // safety net behind the portal's per-machine maximums
+                    .chain(quota_limits(account, cfg, overhead))
+                    .collect(),
             ),
             ..Default::default()
         }),
@@ -787,6 +788,11 @@ spec:
             &cfg(),
             QuotaOverhead::default(),
         ));
+        // default (`FLEET_QUOTA_MACHINE_COUNT` on): exactly the machine count and the limits
+        assert_eq!(
+            h.keys().map(String::as_str).collect::<Vec<_>>(),
+            [MACHINE_COUNT_QUOTA, "limits.cpu", "limits.memory"]
+        );
         // machines are StatefulSets; backup/restore pods are not counted as machines
         assert_eq!(h[MACHINE_COUNT_QUOTA].0, "3");
         assert!(!h.contains_key("pods"));
@@ -802,6 +808,54 @@ spec:
             QuotaOverhead::default(),
         ));
         assert_eq!(h[MACHINE_COUNT_QUOTA].0, "5");
+    }
+
+    /// HOME-143: `FLEET_QUOTA_MACHINE_COUNT=false` leaves the machine count out of the quota;
+    /// `limits.cpu` / `limits.memory` still scale with the maximum of machines.
+    #[test]
+    fn quota_without_machine_count() {
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_QUOTA_MACHINE_COUNT", "false"),
+        ])
+        .unwrap();
+        let hard = |n| {
+            desired(&account(n), None, &c, QuotaOverhead::default())
+                .quota
+                .spec
+                .unwrap()
+                .hard
+                .unwrap()
+        };
+        let h = hard(None);
+        assert_eq!(
+            h.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["limits.cpu", "limits.memory"]
+        );
+        // same limits as with the count: 3 × (16 CPU + 1), 3 × (64Gi + 2Gi)
+        assert_eq!(h["limits.cpu"].0, "51000m");
+        assert_eq!(h["limits.memory"].0, (3 * 66 * GI).to_string());
+        assert_eq!(hard(Some(1))["limits.cpu"].0, "17000m");
+    }
+
+    /// HOME-143: the quota is server-side applied by the controller, which owns every `hard`
+    /// entry (a granular map), so an apply without the count removes it from an existing quota.
+    /// The applied object must therefore not carry the key at all (not even empty).
+    #[test]
+    fn quota_apply_drops_the_machine_count() {
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_QUOTA_MACHINE_COUNT", "false"),
+        ])
+        .unwrap();
+        let before = desired(&account(None), None, &cfg(), QuotaOverhead::default()).quota;
+        let after = desired(&account(None), None, &c, QuotaOverhead::default()).quota;
+        assert_eq!(before.metadata.name, after.metadata.name);
+        let json = serde_json::to_value(&after).unwrap();
+        assert!(json["spec"]["hard"].get(MACHINE_COUNT_QUOTA).is_none());
+        assert!(
+            serde_json::to_value(&before).unwrap()["spec"]["hard"][MACHINE_COUNT_QUOTA].is_string()
+        );
     }
 
     const GI: u64 = 1024 * 1024 * 1024;

@@ -120,12 +120,18 @@ reconcile and removed with the namespace.
   portal lists only claims of deleted machines and refuses "delete now" while the machine exists.
 
 The account `ResourceQuota` caps `count/statefulsets.apps` (= machines, since a machine is exactly one
-StatefulSet), `limits.cpu` and `limits.memory`: max machines × (per-machine maximum + pod overhead
+StatefulSet; optional, see below), `limits.cpu` and `limits.memory`: max machines × (per-machine maximum + pod overhead
 headroom + `backup.quotaHeadroom`, default 2 CPU / 2 GiB, while backups are on). The pod overhead
 headroom is the largest `overhead.podFixed` among the RuntimeClasses machines can use (the
 installation default, `FLEET_MACHINE_KATA_RUNTIME_CLASSES` and every class a `MachineProfile` names),
 never less than 1 CPU / 2 GiB, so no quota shrinks; an unreadable RuntimeClass counts as that minimum.
-A RuntimeClass change reconciles every account. It
+A RuntimeClass change reconciles every account.
+`machine.quotaMachineCount: false` (`FLEET_QUOTA_MACHINE_COUNT`) leaves `count/statefulsets.apps`
+out of the quota: an account at its limit otherwise keeps it at 100 % and kube-prometheus-stack's
+`KubeQuotaFullyUsed` fires permanently (e.g. with `maxMachinesPerUser: 1`). The machine count is then
+enforced only by the portal (`maxMachines`); `limits.cpu`/`limits.memory` still scale with max
+machines. The controller server-side applies the quota and owns its `hard` entries, so switching it
+off removes the count from existing quotas on the next reconcile. It
 deliberately does not cap `pods`: backup, restore and forget pods run next to the machines and must
 neither count as machines nor be refused once the account runs its maximum. The memory headroom
 covers what a Kata VM really accounts above its memory limit (a 14 GiB machine with overhead 1280Mi
